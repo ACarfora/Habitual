@@ -1,0 +1,14 @@
+{
+  "name": "habitual-training",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261210.1",
+    "wrangler": "4.175.0"
+  }
+}

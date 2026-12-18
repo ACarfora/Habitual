@@ -24,7 +24,9 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - `/sw.js` - Service worker. Serves the files in `STATIC_ASSETS` cache-first
 - `/manifest.json` - PWA manifest (name, theme colours, icons)
 - `/worker/sync-worker.js` - Cloudflare Worker source for the sync API. Deployed to Cloudflare separately; pushing to GitHub does not update it
-- `/worker/training/` - `habitual-training` Worker (not built yet): `src/`, `migrations/`, `test/`, `wrangler.toml`. Deployed with Wrangler; pushing to GitHub does not update it
+- `/worker/training/` - `habitual-training` Worker. Deployed with Wrangler; pushing to GitHub does not update it
+  - `src/index.js` routes and replies, `auth.js` token checks, `sync.js` the shared lock and run, `hevy.js` Hevy requests and field filter, `read.js` what the page reads, `db.js` writes, `dates.js`, `errors.js`
+  - `migrations/` D1 schema and views, `test/` tests with invented data only, `wrangler.toml` config
 - `/docs/TRAINING.md` - Detailed build plan. **May not exist**: it is an uncommitted local copy, excluded through `.git/info/exclude` (a fresh clone has neither the file nor the exclusion). Read it if it is there; if not, this file holds the decisions
 - `/assets/` - SVG favicons, PNG app icons (light/dark variants), fonts and their licences, design reference files. Never commit HTML here: Pages would serve it on the same origin as the stored tokens
 
@@ -50,6 +52,7 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 ## Workers
 - Each Worker has its own bearer token. Habit sync uses `Sync.getToken()`; training uses a separate read-only token (`habitual_training_token`). The tokens are the security boundary: the page shell is public and holds no data. Do not add client-side passcodes or password gates.
 - Secrets via `wrangler secret put` remotely and `.dev.vars` locally (gitignored). Never ask the user to paste a secret value into the session.
+- Training Worker commands, run in `worker/training/` after `npm install`: `npm test` (the real Worker and a local D1 against a fake Hevy), `npm run dev`, `npx wrangler deploy --dry-run`. Deploying and remote migrations need the user's go-ahead.
 - D1 schema changes are new numbered migrations in `worker/training/migrations/`. Never edit a migration that has been applied remotely.
 - **Never use `INSERT OR REPLACE` on parent tables** (`workouts`, `exercises`). It deletes the existing row first, and `ON DELETE CASCADE` silently wipes every child set. Use `INSERT ... ON CONFLICT(...) DO UPDATE`.
 - All D1 queries use bound parameters (`.bind()`). No string-built SQL.
@@ -81,4 +84,6 @@ A private page that joins each Hevy workout to its Garmin recording and to that 
 - Estimated 1RM is Epley for 1 to 12 reps, excluding warm-ups; a single rep counts as its own weight. Volume excludes warm-ups.
 - "Going in" shows the night's sleep and HRV, resting HR, and Body Battery at wake (`bodyBatteryAtWakeTime`), not all-day figures.
 - Garmin's personal API has no training readiness or training status.
+- Volume and 1RM count only `weight_reps` exercises. For weighted or assisted bodyweight moves the logged weight is not the weight lifted.
+- Check rows read when changing a view (5 million a day free). `v_exercise_e1rm` is written so a date filter reaches the workouts first; a plain join reads every set ever.
 - Cloudflare's free plan allows 50 outbound calls, 50 D1 queries and 10 ms CPU per run, so load history in small resumable units.
