@@ -17,7 +17,7 @@ enabled = false
 [[d1_databases]]
 binding = "DB"
 database_name = "habitual-training"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "a9fa0fd1-52f2-4cef-a4c5-64ab6541036b"
 migrations_dir = "migrations"
 
 # Counts failed sign-ins per address.
