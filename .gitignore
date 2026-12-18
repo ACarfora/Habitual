@@ -1,0 +1,11 @@
+# Secrets: this repo is public
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+
+# Wrangler local state (includes local D1 data)
+.wrangler/
+node_modules/
+
+.DS_Store
