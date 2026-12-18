@@ -1,31 +1,32 @@
 # Habitual
 Daily habit tracker with a training dashboard.
-Live at habitual.themantraproject.com using GitHub Pages + Cloudflare DNS
+Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudflare (Cloudflare caches JS and CSS, not the HTML)
 
-**This repo is public and GitHub Pages serves every committed file.** Never commit secrets, tokens, API keys, `.dev.vars`, or personal data (Hevy/Garmin payloads, health metrics, exports). `docs/TRAINING.md` is deliberately local-only: it's excluded through `.git/info/exclude` and must never be committed.
+**This repo is public and GitHub Pages serves every committed file.** Never commit secrets, tokens, API keys, `.dev.vars`, or personal data (Hevy/Garmin payloads, health metrics, exports). Secrets and local Worker state are covered by `.gitignore`.
 
 ## Stack
 - Pure HTML/CSS/JS 
 - No Frameworks, build tools or bundlers
-- Google Fonts
-- Google Fonts Icons
+- Self-hosted fonts and icons in `/assets/fonts` (Manrope, Plus Jakarta Sans, Material Symbols). No third-party requests from the page
 - Persistence via localStorage, with optional cross-device sync through a Cloudflare Worker backed by Cloudflare KV
 - Installable PWA: service worker for offline caching, web app manifest
-- Training data (being built — see `docs/TRAINING.md`): a second Cloudflare Worker, `habitual-training`, backed by Cloudflare D1
+- Training data (being built, see Training dashboard below): a second Cloudflare Worker, `habitual-training`, backed by Cloudflare D1. It collects from the Hevy API and the Garmin Connect Personal API
+- Node and Wrangler are used only to test and deploy the training Worker, never for the site
 
 ## File structure
 - `/index.html` - Single-page app, all markup lives here
 - `/css/style.css` - All styles, including light/dark theming, responsive breakpoints, transitions
+- `/css/fonts.css` - `@font-face` rules and the base icon class
 - `/js/app.js` - UI logic, rendering, event handling. Wrapped in a single IIFE
-- `/js/storage.js` - Data layer (habits, completions, archive, training blocks, sync export/import). Exposed as a `Storage` module (revealing module pattern via IIFE). The training-block code is legacy and is deleted in `docs/TRAINING.md` Phase 2
+- `/js/storage.js` - Data layer (habits, completions, archive, sync export/import). Exposed as a `Storage` module (revealing module pattern via IIFE)
 - `/js/sync.js` - Pulls and pushes the full data set to the sync Worker. Exposed as a `Sync` module (revealing module pattern via IIFE)
 - `/js/quotes.js` - 365 daily rotating motivational quotes (QUOTES array)
 - `/sw.js` - Service worker. Serves the files in `STATIC_ASSETS` cache-first
 - `/manifest.json` - PWA manifest (name, theme colours, icons)
 - `/worker/sync-worker.js` - Cloudflare Worker source for the sync API. Deployed to Cloudflare separately; pushing to GitHub does not update it
-- `/worker/training/` - `habitual-training` Worker: `src/`, `migrations/`, `wrangler.toml`. Deployed with Wrangler; pushing to GitHub does not update it
-- `/docs/TRAINING.md` - Build plan for the Training section. **Local only, not in the repo.** Read it before any training work
-- `/assets/` - SVG favicons and PNG app icons (light/dark variants), design reference files
+- `/worker/training/` - `habitual-training` Worker (not built yet): `src/`, `migrations/`, `test/`, `wrangler.toml`. Deployed with Wrangler; pushing to GitHub does not update it
+- `/docs/TRAINING.md` - Detailed build plan. **May not exist**: it is an uncommitted local copy, excluded through `.git/info/exclude` (a fresh clone has neither the file nor the exclusion). Read it if it is there; if not, this file holds the decisions
+- `/assets/` - SVG favicons, PNG app icons (light/dark variants), fonts and their licences, design reference files. Never commit HTML here: Pages would serve it on the same origin as the stored tokens
 
 ## Patterns and conventions
 - **No abstraction layers.** DOM elements are grabbed by ID at the top of `app.js`. Rendering functions build elements imperatively with `createElement`. No templating.
@@ -33,7 +34,10 @@ Live at habitual.themantraproject.com using GitHub Pages + Cloudflare DNS
 - **Re-render on change.** After any state mutation (toggle, add, archive, reorder), the relevant render functions are called directly: `renderHabits()`, `updateStats()`, `renderActivityGrid()`. No reactive system.
 - **Sync.** State mutations end with `Sync.push()` (debounced 500ms), usually via `afterMutation()` in `app.js`. On load, `Sync.pull()` replaces local data only when the remote `lastModified` is newer. Sync only runs when a token is stored (set once via `?token=` in the URL); without one the app runs on localStorage alone. Any new persisted *habit* data must be added to both `Storage.exportAll()` and `Storage.importAll()` or it will not sync.
 - **Training data is the exception — never add it to `exportAll()` or `importAll()`.** It's written by the training Worker into D1 and read back through its API. The habit sync is whole-blob, last-write-wins, so anything server-written placed in it would be overwritten by the next push from a device that doesn't have it. Client-side caches of training API responses use their own localStorage keys that are not exported.
-- **Service worker cache.** When adding a static file, add it to `STATIC_ASSETS` in `sw.js`. When changing any cached file, bump `CACHE_VERSION`, or returning visitors keep the old version.
+- **Service worker cache.** When adding a static file, add it to `STATIC_ASSETS` in `sw.js`. On every release that changes a cached file, bump `CACHE_VERSION` **and** the matching `?v=` on the CSS and JS links in `index.html` and the icon font in `css/fonts.css`. They must all be the same number, or devices can pair new HTML with old JS, or lose offline support.
+- **Content Security Policy.** Set in a meta tag in `index.html`. No inline scripts, inline `style=` attributes or third-party resources; setting `element.style` from JS is fine. Never add `unsafe-inline` or localhost to it.
+- **Untrusted text.** Habit names and all Hevy or Garmin text reach the page through `textContent`, never `innerHTML`.
+- **Icons.** The icon font contains only the icons in use, so a missing one shows as its name. To add one, request `https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&icon_names=<comma-separated, alphabetical>` with a modern browser user agent, save the `woff2` it links to over `assets/fonts/material-symbols-outlined.woff2`, and bump the version. Current icons: `add, archive, book_2, check, dark_mode, delete_forever, exercise, inventory_2, light_mode, menu, unarchive`.
 - **Theming.** Dark mode via `body.dark` class toggle. CSS custom properties or direct selectors handle color switching. Theme preference saved to localStorage, with system preference detection as fallback.
 - **Transitions.** Theme colour changes (background, text, border) use 0.7s ease so light/dark switching fades smoothly. Hover and interaction feedback uses short durations (0.1s to 0.4s ease). Follow the same split for new elements.
 - **Date keys.** Dates stored as `YYYY-MM-DD` strings. `Storage.formatDateKey()` and `Storage.getTodayKey()` are the source of truth. The training Worker computes the same format in Europe/London.
@@ -44,7 +48,7 @@ Live at habitual.themantraproject.com using GitHub Pages + Cloudflare DNS
 - Use those tokens. Do not add new colours or typefaces without being asked.
 
 ## Workers
-- Both Workers authenticate with the same bearer token (`Sync.getToken()`). The token is the security boundary: the page shell is public and holds no data. Do not add client-side passcodes or password gates.
+- Each Worker has its own bearer token. Habit sync uses `Sync.getToken()`; training uses a separate read-only token (`habitual_training_token`). The tokens are the security boundary: the page shell is public and holds no data. Do not add client-side passcodes or password gates.
 - Secrets via `wrangler secret put` remotely and `.dev.vars` locally (gitignored). Never ask the user to paste a secret value into the session.
 - D1 schema changes are new numbered migrations in `worker/training/migrations/`. Never edit a migration that has been applied remotely.
 - **Never use `INSERT OR REPLACE` on parent tables** (`workouts`, `exercises`). It deletes the existing row first, and `ON DELETE CASCADE` silently wipes every child set. Use `INSERT ... ON CONFLICT(...) DO UPDATE`.
@@ -57,4 +61,24 @@ Live at habitual.themantraproject.com using GitHub Pages + Cloudflare DNS
 - Responsive layout: sidebar on desktop, hamburger menu + slide-in on mobile, FAB for quick add.
 - Every change must work in both light and dark themes, and at desktop and mobile widths.
 - localStorage is the primary store for habits. Habits must work fully without any Worker (offline, or no token). The Training view needs the training API but must degrade gracefully: cached data when offline, clear guidance when there's no token. Do not add servers or API calls beyond the two Workers.
-- **The Training section is being replaced, not extended.** Do not reuse, adapt or build on the existing block-tracker code, markup, CSS or storage keys. Follow `docs/TRAINING.md` phase by phase, on the `training-v2` branch, and stop at each phase's acceptance criteria to confirm with the user before starting the next.
+
+## Training dashboard (in progress on `training-v2`)
+A private page that joins each Hevy workout to its Garmin recording and to that day's recovery. It leads with the latest session, then earlier sessions, this week against last week, and trends. Historic data only, never live.
+
+**Status:** Phase 1 (old block tracker removed, site hardened) is done. Next: 2. Worker, D1 and Hevy. 3. Garmin and pairing. 4. Page with latest session and history. 5. Trends, weekly view, release. Stop at the end of each phase for the user to check. Nothing merges to `main` until Phase 5.
+
+**Security rules**
+- Four separate Worker secrets: `HEVY_API_KEY` (can also write to Hevy), `GARMIN_API_KEY` (expires within a year), `HEVY_WEBHOOK_SECRET`, `TRAINING_READ_TOKEN`. Only the read token ever reaches a browser. It is pasted in, never taken from a URL.
+- Fail closed: a missing or short token or webhook secret returns 503. A missing source key only skips that source. Do not copy `authenticate()` from `sync-worker.js`, which accepts `Bearer undefined` when its secret is unset.
+- Compare tokens with `crypto.subtle.timingSafeEqual` on hashes, with no `===` fallback. Rate-limit failures.
+- Ignore the webhook body; a valid call only means "check Hevy now". Webhook, refresh and schedule share one lock.
+- Store named fields only, never raw payloads. Never store GPS, place names, account names, profile IDs or photo URLs.
+- Never log or return upstream text, tokens or health values; use fixed error codes. Responses send `Cache-Control: no-store`. The Garmin access token stays in memory.
+- A 401, or "Forget this device", clears the stored training token and the cached copy.
+
+**Data rules**
+- Pair a workout with the Garmin activity that overlaps it most, if that covers at least half of the shorter one. Garmin end time is start plus *elapsed* duration.
+- Estimated 1RM is Epley for 1 to 12 reps, excluding warm-ups; a single rep counts as its own weight. Volume excludes warm-ups.
+- "Going in" shows the night's sleep and HRV, resting HR, and Body Battery at wake (`bodyBatteryAtWakeTime`), not all-day figures.
+- Garmin's personal API has no training readiness or training status.
+- Cloudflare's free plan allows 50 outbound calls, 50 D1 queries and 10 ms CPU per run, so load history in small resumable units.

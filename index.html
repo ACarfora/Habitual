@@ -3,14 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://habitual-sync.alessio-carfora.workers.dev https://habitual-training.alessio-carfora.workers.dev; base-uri 'none'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
     <title>Habitual</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;400;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="assets/favicon-light.svg" media="(prefers-color-scheme: light)">
     <link rel="icon" type="image/svg+xml" href="assets/favicon-dark.svg" media="(prefers-color-scheme: dark)">
-    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/fonts.css?v=6">
+    <link rel="stylesheet" href="css/style.css?v=6">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#59614d">
 </head>
@@ -154,106 +153,9 @@
 
             <!-- Training View -->
             <section class="training-view hidden" id="view-training">
-                <div class="training-content" id="training-content">
-
-                    <!-- Empty state (no blocks) -->
-                    <div class="training-empty hidden" id="training-empty">
-                        <span class="quote-label">Block 000 // Awaiting Programme</span>
-                        <h2 class="training-empty-title">Begin a Training Block</h2>
-                        <p class="training-empty-desc">Define a cyclic routine &mdash; pick the number of days, set a title and notes for each one, then work through the cycle. When the last day is ticked, the block resets.</p>
-                        <button class="new-entry-btn training-empty-cta" id="training-empty-create">Create First Block</button>
-                    </div>
-
-                    <!-- Active block view -->
-                    <div class="training-block-view hidden" id="training-block-view">
-
-                        <!-- Header / block selector -->
-                        <header class="training-header">
-                            <div class="training-header-left">
-                                <span class="quote-label" id="training-header-label">Active Block</span>
-                                <h2 class="training-block-name" id="training-block-name"></h2>
-                                <div class="training-block-pills" id="training-block-pills"></div>
-                            </div>
-                            <div class="training-header-right">
-                                <button class="training-action-btn" id="training-new-btn" aria-label="Create new block">
-                                    <span class="material-symbols-outlined">add</span>
-                                </button>
-                                <button class="training-action-btn" id="training-edit-btn" aria-label="Edit current block">
-                                    <span class="material-symbols-outlined">edit</span>
-                                </button>
-                                <button class="training-action-btn training-action-btn-danger" id="training-delete-btn" aria-label="Delete current block">
-                                    <span class="material-symbols-outlined">delete</span>
-                                </button>
-                            </div>
-                        </header>
-
-                        <!-- Progress -->
-                        <section class="training-progress">
-                            <div class="training-progress-row">
-                                <span class="training-progress-cycle" id="training-cycle-label"></span>
-                                <span class="training-progress-day" id="training-progress-day"></span>
-                            </div>
-                            <div class="training-progress-bar">
-                                <div class="training-progress-fill" id="training-progress-fill"></div>
-                            </div>
-                        </section>
-
-                        <!-- Stats -->
-                        <div class="stat-cards training-stat-cards">
-                            <div class="stat-card stat-card-streak">
-                                <h4 class="stat-label">Current Streak</h4>
-                                <div class="stat-value-row">
-                                    <span class="stat-number" id="training-streak">0</span>
-                                    <span class="stat-unit">Days</span>
-                                </div>
-                            </div>
-                            <div class="stat-card stat-card-cycles">
-                                <h4 class="stat-label">Cycles Completed</h4>
-                                <div class="stat-value-row">
-                                    <span class="stat-number" id="training-cycles">0</span>
-                                    <span class="stat-unit">Cycles</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Training Calendar (heatmap) -->
-                        <section class="training-heatmap-section" data-mode="month">
-                            <div class="archive-header">
-                                <div>
-                                    <h3 class="archive-title">Training Calendar</h3>
-                                    <p class="archive-subtitle" id="training-heatmap-subtitle">Monthly Training Grid</p>
-                                </div>
-                                <div class="archive-header-right">
-                                    <div class="archive-toggle" role="group" aria-label="Training range">
-                                        <button type="button" class="archive-toggle-btn" data-tmode="year">Year</button>
-                                        <button type="button" class="archive-toggle-btn active" data-tmode="month">Month</button>
-                                    </div>
-                                    <div class="archive-legend">
-                                        <span class="legend-label">Less</span>
-                                        <div class="legend-boxes">
-                                            <div class="legend-box" data-level="0"></div>
-                                            <div class="legend-box" data-level="1"></div>
-                                            <div class="legend-box" data-level="2"></div>
-                                            <div class="legend-box" data-level="3"></div>
-                                        </div>
-                                        <span class="legend-label">More</span>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="archive-card">
-                                <div class="archive-grid-wrap">
-                                    <div class="archive-grid" id="training-heatmap-grid"></div>
-                                    <div class="archive-months" id="training-heatmap-months"></div>
-                                </div>
-                            </div>
-                        </section>
-
-                        <!-- Day list -->
-                        <section class="training-days-section">
-                            <h3 class="archive-title training-days-title">Training Block</h3>
-                            <ul class="training-day-list" id="training-day-list"></ul>
-                        </section>
-                    </div>
+                <div class="training-placeholder">
+                    <h2 class="training-title">Training</h2>
+                    <p class="training-desc">Your Hevy and Garmin dashboard is being built.</p>
                 </div>
             </section>
         </main>
@@ -271,62 +173,14 @@
         </div>
     </div>
 
-    <!-- Block create/edit modal -->
-    <div class="modal-backdrop hidden" id="block-modal">
-        <div class="modal modal-block">
-            <h3 class="modal-title" id="block-modal-title">New Block</h3>
-            <form id="block-form" class="block-form" autocomplete="off">
-                <label class="block-field">
-                    <span class="block-field-label">Block Name</span>
-                    <input type="text" id="block-name-input" class="block-field-input" maxlength="40" placeholder="e.g. Strength Cycle" required>
-                </label>
-                <label class="block-field">
-                    <span class="block-field-label">Number of Days</span>
-                    <input type="number" id="block-days-count" class="block-field-input" min="1" max="30" value="3" required>
-                </label>
-                <div class="block-days-list" id="block-days-list"></div>
-                <div class="modal-actions">
-                    <button type="button" class="modal-btn modal-btn-cancel" id="block-modal-cancel">Cancel</button>
-                    <button type="submit" class="modal-btn modal-btn-save">Save Block</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- Block delete confirmation modal -->
-    <div class="modal-backdrop hidden" id="block-delete-modal">
-        <div class="modal">
-            <h3 class="modal-title">Delete this block?</h3>
-            <p class="modal-body">The block and its current cycle progress will be removed. Training history (streak, cycles) remains.</p>
-            <div class="modal-actions">
-                <button class="modal-btn modal-btn-cancel" id="block-delete-cancel">Cancel</button>
-                <button class="modal-btn modal-btn-confirm" id="block-delete-confirm">Delete</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Cycle complete celebration -->
-    <div class="cycle-complete-overlay hidden" id="cycle-complete-overlay">
-        <div class="cycle-complete-card">
-            <span class="material-symbols-outlined cycle-complete-icon">military_tech</span>
-            <p class="quote-label" id="cycle-complete-label">Cycle Complete</p>
-            <h3 class="cycle-complete-title" id="cycle-complete-title">Reset for next round</h3>
-        </div>
-    </div>
-
     <!-- Mobile FAB -->
     <button class="mobile-fab" id="mobile-add-btn" aria-label="Add habit">
         <span class="material-symbols-outlined">add</span>
     </button>
 
-    <script src="js/quotes.js"></script>
-    <script src="js/storage.js"></script>
-    <script src="js/sync.js"></script>
-    <script src="js/app.js"></script>
-    <script>
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/sw.js');
-        }
-    </script>
+    <script src="js/quotes.js?v=6"></script>
+    <script src="js/storage.js?v=6"></script>
+    <script src="js/sync.js?v=6"></script>
+    <script src="js/app.js?v=6"></script>
 </body>
 </html>

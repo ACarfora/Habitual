@@ -1,25 +1,35 @@
-// Bump this version on every deploy to invalidate the cache
-const CACHE_VERSION = 5;
+// Bump this version on every deploy to invalidate the cache.
+// It must match the ?v= on the CSS and JS links in index.html: Cloudflare caches
+// those files but not the HTML, so unversioned URLs can pair new HTML with old JS.
+const CACHE_VERSION = 6;
 const CACHE_NAME = `habitual-v${CACHE_VERSION}`;
 const STATIC_ASSETS = [
     '/',
     '/index.html',
-    '/css/style.css',
-    '/js/quotes.js',
-    '/js/storage.js',
-    '/js/sync.js',
-    '/js/app.js',
+    `/css/fonts.css?v=${CACHE_VERSION}`,
+    `/css/style.css?v=${CACHE_VERSION}`,
+    `/js/quotes.js?v=${CACHE_VERSION}`,
+    `/js/storage.js?v=${CACHE_VERSION}`,
+    `/js/sync.js?v=${CACHE_VERSION}`,
+    `/js/app.js?v=${CACHE_VERSION}`,
     '/manifest.json',
     '/assets/favicon-light.svg',
     '/assets/favicon-dark.svg',
     '/assets/icon-light-192.png',
     '/assets/icon-light-512.png',
+    '/assets/fonts/manrope-latin-ext.woff2',
+    '/assets/fonts/manrope-latin.woff2',
+    '/assets/fonts/plus-jakarta-sans-italic-latin-ext.woff2',
+    '/assets/fonts/plus-jakarta-sans-italic-latin.woff2',
+    '/assets/fonts/plus-jakarta-sans-latin-ext.woff2',
+    '/assets/fonts/plus-jakarta-sans-latin.woff2',
+    `/assets/fonts/material-symbols-outlined.woff2?v=${CACHE_VERSION}`,
 ];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(
         caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(STATIC_ASSETS))
+            .then((cache) => cache.addAll(STATIC_ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
             .then(() => self.skipWaiting())
     );
 });
