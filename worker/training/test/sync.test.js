@@ -1,6 +1,7 @@
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startWorker, workout, template, json, SECRETS, HOOK_SECRET } from './helpers.js';
+import { startWorker, workout, template, json, SECRETS, HOOK_SECRET, HEVY_KEY } from './helpers.js';
+import { syncHevy } from '../src/hevy.js';
 
 const MINUTE = 60_000;
 const LEAK = 'LEAKMARKER';
@@ -160,7 +161,7 @@ describe('collecting from Hevy', () => {
         await w.cron();
         const [gone] = w.hevy.workouts.splice(3, 1); // later pages shift up by one
         w.hevy.events = [{ type: 'deleted', id: gone.id, deleted_at: ago(0) }];
-        await runUntilImported();
+        for (let i = 0; i < 6; i++) await w.cron();
         assert.ok((await ids()).includes('w030'));
         assert.equal((await ids()).length, 44);
     });
@@ -171,9 +172,51 @@ describe('collecting from Hevy', () => {
         w.hevy.calls.length = 0;
         for (let i = 0; i < 4; i++) await w.cron();
         assert.ok(called('/v1/workouts?page=2') <= 1);
-        const s = await status();
-        assert.equal(s.unreadable_workouts, true);
-        assert.equal(s.workouts, 12);
+        assert.deepEqual([(await status()).unreadable_workouts, (await status()).workouts], [1, 12]);
+
+        // A day later it is still short by the same one, so there is nothing new to look for.
+        await setState('history_restarted_at', ago(25 * 60 * MINUTE));
+        w.hevy.calls.length = 0;
+        for (let i = 0; i < 4; i++) {
+            await w.cron();
+            assert.equal((await status()).history_complete, true);
+        }
+        assert.equal(called('/v1/workouts?page=2'), 0);
+
+        // One more goes missing: now it looks again.
+        await w.DB.prepare("DELETE FROM workouts WHERE id = 'w011'").run();
+        for (let i = 0; i < 3; i++) await w.cron();
+        assert.ok((await ids()).includes('w011'));
+    });
+
+    test('the unreadable warning clears once Hevy sends a good copy, or the workout is deleted', async () => {
+        const broken = id => ({ ...workout({ id, start: ago(MINUTE) }), updated_at: null });
+        w.hevy.workouts = [broken('a'), broken('b')];
+        await w.cron();
+        assert.equal((await status()).unreadable_workouts, 2);
+        w.hevy.workouts = [workout({ id: 'a' })];
+        w.hevy.events = [{ type: 'deleted', id: 'b', deleted_at: ago(0) }];
+        await w.cron();
+        assert.equal((await status()).unreadable_workouts, 0);
+    });
+
+    test('a deletion holds even if the list of edits is read over two runs', async () => {
+        w.hevy.workouts = history(12);
+        await runUntilImported();
+        const [gone] = w.hevy.workouts.splice(5, 1);
+        await setState('cursor', ago(60 * MINUTE));
+        const edit = (x, seconds) => ({ type: 'updated', workout: { ...x, updated_at: ago(seconds * 1000) } });
+        w.hevy.events = [
+            { type: 'deleted', id: gone.id, deleted_at: ago(20 * MINUTE) },
+            ...w.hevy.workouts.map((x, i) => edit(x, 1300 + i)),
+            edit(gone, 1400),
+        ];
+        w.hevy.intercept = url => (url.pathname.endsWith('/events') && url.searchParams.get('page') === '2' ? json({}, 503) : null);
+        await w.cron();
+        w.hevy.intercept = null;
+        await w.cron();
+        await w.cron();
+        assert.ok(!(await ids()).includes(gone.id));
     });
 
     test('exercise details are looked up once, including ones Hevy no longer has', async () => {
@@ -183,6 +226,46 @@ describe('collecting from Hevy', () => {
         await w.cron();
         assert.equal(called('/exercise_templates/'), 2);
         assert.equal((await w.rows("SELECT type FROM exercise_templates WHERE id = 'DIP'"))[0].type, 'bodyweight_assisted_reps');
+    });
+
+    for (const [name, respond] of [
+        ['a plain-text "not found"', () => new Response('Exercise template not found', { status: 404 })],
+        ['an empty "not found"', () => new Response(null, { status: 404 })],
+    ]) {
+        test(`${name} for an exercise is saved blank and not asked for again`, async () => {
+            w.hevy.intercept = url => (url.pathname.endsWith('/GONE') ? respond() : null);
+            w.hevy.workouts = [workout({ exercises: [{ template: 'GONE', sets: [[20, 8]] }] })];
+            await w.cron();
+            await w.cron();
+            assert.equal(called('/exercise_templates/'), 1);
+            assert.equal((await status()).last_error, null);
+        });
+    }
+
+    test('exercises that always fail do not hold up the others or the rest of the run', async () => {
+        w.hevy.templates.ZZ = template('ZZ', 'bodyweight_assisted_reps');
+        w.hevy.intercept = url => (/\/(A1|A2|A3)$/.test(url.pathname) ? json({ error: LEAK }, 500) : null);
+        w.hevy.workouts = [workout({ exercises: ['A1', 'A2', 'A3', 'ZZ'].map(id => ({ template: id, sets: [[20, 8]] })) })];
+        await w.cron();
+        await w.cron();
+        const s = await status();
+        assert.deepEqual([s.last_error, s.workouts_in_hevy, s.exercises_pending], [null, 1, 3]);
+        assert.equal((await w.rows("SELECT type FROM exercise_templates WHERE id = 'ZZ'"))[0].type, 'bodyweight_assisted_reps');
+    });
+
+    test('once out of time, only the newest page is read and progress is kept', async () => {
+        w.hevy.workouts = history(40);
+        await syncHevy(w.DB, HEVY_KEY, Date.now() - 1);
+        assert.deepEqual(w.hevy.calls, ['/v1/workouts?page=1&pageSize=10']);
+        assert.equal(await state('history_page'), '1');
+        assert.equal((await ids()).length, 10);
+    });
+
+    test('a reply that never comes is given up on', async () => {
+        w.hevy.intercept = () => new Promise(() => {});
+        const start = Date.now();
+        await assert.rejects(syncHevy(w.DB, HEVY_KEY, start - 4000), { code: 'hevy_unavailable' });
+        assert.ok(Date.now() - start < 3000);
     });
 
     test('never sends anything but reads, and stays inside the free plan limits', async () => {
@@ -233,7 +316,7 @@ describe('collecting from Hevy', () => {
         w.hevy.workouts = [...history(3), { id: 'broken', start_time: LEAK, updated_at: ago(0), exercises: [] }];
         await w.cron();
         assert.equal((await ids()).length, 3);
-        assert.equal((await status()).unreadable_workouts, true);
+        assert.equal((await status()).unreadable_workouts, 1);
         assert.doesNotMatch(JSON.stringify(w.logs()), new RegExp(LEAK));
     });
 
@@ -260,6 +343,26 @@ describe('collecting from Hevy', () => {
             assert.equal(r.status, 200);
             release();
             assert.ok(await eventually(async () => Boolean((await status()).last_success)));
+        });
+
+        test('a webhook straight after a run still collects at once', async () => {
+            await w.cron();
+            w.hevy.workouts = [workout({ id: 'soon' })];
+            await hook();
+            assert.ok(await eventually(async () => (await ids()).includes('soon')));
+        });
+
+        test('a second look does not hide that the main run failed', async () => {
+            w.hevy.intercept = async url => {
+                if (!url.pathname.endsWith('/events')) return null;
+                w.hevy.workouts = [workout({ id: 'late' })];
+                await hook();
+                return json({}, 500);
+            };
+            await w.cron();
+            assert.ok((await ids()).includes('late'));
+            const s = await status();
+            assert.deepEqual([s.last_error, s.last_success], ['hevy_unavailable', null]);
         });
 
         test('a webhook during a run makes that run look again', async () => {

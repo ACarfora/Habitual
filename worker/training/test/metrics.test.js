@@ -59,8 +59,14 @@ describe('figures worked out by the database', () => {
 
     test('saving again replaces the sets, and deleting removes everything under a workout', async () => {
         await save(workout({ id: 'a' }), workout({ id: 'b' }));
-        await save(workout({ id: 'a', title: 'Renamed', exercises: [{ sets: [[50, 5]] }] }));
-        assert.equal((await w.rows('SELECT title FROM workouts WHERE id = ?', 'a'))[0].title, 'Renamed');
+        await save(workout({
+            id: 'a', title: 'Renamed', description: 'Moved', start: '2026-07-05T23:30:00Z', minutes: 45,
+            updated: '2026-07-07T00:00:00Z', exercises: [{ sets: [[50, 5]] }],
+        }));
+        assert.deepEqual({ ...(await w.rows('SELECT * FROM workouts WHERE id = ?', 'a'))[0] }, {
+            id: 'a', title: 'Renamed', notes: 'Moved', start_time: '2026-07-05T23:30:00.000Z',
+            end_time: '2026-07-06T00:15:00.000Z', local_date: '2026-07-06', duration_s: 2700, updated_at: '2026-07-07T00:00:00.000Z',
+        });
         const count = async t => (await w.rows(`SELECT workout_id, COUNT(*) n FROM ${t} GROUP BY workout_id ORDER BY 1`)).map(r => [r.workout_id, r.n]);
         assert.deepEqual(await count('sets'), [['a', 1], ['b', 3]]);
         await w.DB.prepare('DELETE FROM workouts WHERE id = ?').bind('a').run();

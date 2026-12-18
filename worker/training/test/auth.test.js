@@ -2,6 +2,8 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startWorker, SECRETS, READ_TOKEN, HOOK_SECRET, HEVY_KEY, ORIGIN } from './helpers.js';
 
+// Without this header the browser hides the reply, and the page could not tell 'refused' from 'offline'.
+const readable = r => assert.equal(r.headers.get('Access-Control-Allow-Origin'), ORIGIN);
 const noStore = r => assert.equal(r.headers.get('Cache-Control'), 'no-store');
 
 describe('access with all secrets set', () => {
@@ -28,6 +30,7 @@ describe('access with all secrets set', () => {
                 const r = await w.server.fetch(path, { method, headers });
                 assert.equal(r.status, 401, `${method} ${path} with ${auth}`);
                 assert.deepEqual(await r.json(), { error: 'unauthorized' });
+                readable(r);
                 noStore(r);
             }
         }
@@ -41,11 +44,14 @@ describe('access with all secrets set', () => {
 
     test('repeated failures from one address are slowed down', async () => {
         const statuses = [];
+        let last;
         for (let i = 0; i < 14; i++) {
-            statuses.push((await w.get('/status', { ...from('203.0.113.2'), Authorization: 'Bearer wrong' })).status);
+            last = await w.get('/status', { ...from('203.0.113.2'), Authorization: 'Bearer wrong' });
+            statuses.push(last.status);
         }
         assert.equal(statuses[0], 401);
         assert.equal(statuses.at(-1), 429);
+        readable(last);
     });
 
     test('another website is refused, even with the token', async () => {
@@ -63,6 +69,7 @@ describe('access with all secrets set', () => {
         assert.equal(ours.status, 204);
         assert.equal(ours.headers.get('Access-Control-Allow-Origin'), ORIGIN);
         assert.equal(ours.headers.get('Access-Control-Allow-Headers'), 'Authorization');
+        assert.equal(ours.headers.get('Access-Control-Allow-Methods'), 'GET, POST');
         assert.equal((await ask('https://evil.example')).headers.get('Access-Control-Allow-Origin'), null);
     });
 
@@ -98,6 +105,7 @@ describe('access when a secret is missing or too short', () => {
                     const r = await w.get('/status', { Authorization: auth });
                     assert.equal(r.status, 503, auth);
                     assert.deepEqual(await r.json(), { error: 'not_configured' });
+                    readable(r);
                     noStore(r);
                 }
             } finally { await w.close(); }
@@ -111,6 +119,24 @@ describe('access when a secret is missing or too short', () => {
             const r = await w.server.fetch('/hooks/hevy', { method: 'POST', headers: { Authorization: 'undefined' } });
             assert.equal(r.status, 503);
             assert.equal((await w.get('/status')).status, 200);
+        } finally { await w.close(); }
+    });
+});
+
+describe('when the database itself fails', () => {
+    test('only a fixed code comes back, and nothing is logged', async () => {
+        const w = await startWorker();
+        try {
+            await w.DB.prepare('DROP VIEW v_weekly').run();
+            const r = await w.get('/trends');
+            assert.equal(r.status, 500);
+            assert.equal(await r.text(), '{"error":"internal_error"}');
+            readable(r);
+            noStore(r);
+            await w.DB.prepare('DROP TABLE sync_lock').run();
+            await w.cron();
+            assert.equal((await w.post('/sync')).status, 500);
+            assert.deepEqual(w.logs(), []);
         } finally { await w.close(); }
     });
 });

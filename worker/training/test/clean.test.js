@@ -76,6 +76,18 @@ describe('field filter for workouts', () => {
         assert.equal(w.notes.length, 2000);
     });
 
+    test('cutting text never splits an emoji', () => {
+        const { workout: w } = cleanWorkout(workout({ title: 'a'.repeat(199) + '💪', description: 'b'.repeat(1999) + '💪' }));
+        assert.equal(w.title, 'a'.repeat(199));
+        assert.equal(w.notes, 'b'.repeat(1999));
+    });
+
+    test('distance, time, effort and custom counts each keep their own place', () => {
+        const extra = { distance_meters: 400, duration_seconds: 90, rpe: 8, custom_metric: 3 };
+        const [set] = cleanWorkout(workout({ exercises: [{ sets: [[null, null, 'normal', extra]] }] })).sets;
+        assert.deepEqual([set.distance_m, set.duration_s, set.rpe, set.custom_metric], [400, 90, 8, 3]);
+    });
+
     test('templates keep their name, type and muscle only', () => {
         assert.deepEqual(cleanTemplate(template('BENCH001')), {
             title: 'Bench Press (Barbell)', type: 'weight_reps', primary_muscle: 'chest',

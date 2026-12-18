@@ -66,6 +66,28 @@ describe('reading sessions and trends', () => {
         });
     });
 
+    test('a looked-up exercise shows its type, and every kind of set value comes back', async () => {
+        const extra = { distance_meters: 400, duration_seconds: 90, rpe: 8, custom_metric: 3 };
+        await save(workout({ id: 'a', exercises: [{ template: 'DIP', sets: [[20, 8, 'normal', extra]] }] }));
+        await w.DB.prepare("UPDATE exercise_templates SET type = 'bodyweight_assisted_reps' WHERE id = 'DIP'").run();
+        const [exercise] = (await read('/sessions/h-a')).body.exercises;
+        assert.equal(exercise.type, 'bodyweight_assisted_reps');
+        assert.deepEqual(exercise.sets[0], {
+            type: 'normal', weight_kg: 20, reps: 8, distance_m: 400, duration_s: 90, rpe: 8, custom_metric: 3, e1rm_kg: null,
+        });
+    });
+
+    test('trends keep unnamed exercises apart, use the latest name, and cover the period asked for', async () => {
+        const bench = (days, title) => workout({ start: daysAgo(days), exercises: [{ title, sets: [[80, 6]] }] });
+        const custom = workout({ start: daysAgo(2), exercises: [{ title: 'One', sets: [[50, 1]] }, { title: 'Two', sets: [[60, 1]] }] });
+        custom.exercises.forEach(e => { e.exercise_template_id = null; });
+        await save(bench(280, 'Old name'), bench(56, 'Old name'), bench(1, 'New name'), custom);
+        const points = async query => (await read(`/trends${query}`)).body.exercises.find(e => e.template_id === 'BENCH001').points.length;
+        assert.deepEqual([await points('?weeks=52'), await points(''), await points('?weeks=4')], [3, 2, 1]);
+        const { exercises } = (await read('/trends')).body;
+        assert.deepEqual(exercises.map(e => e.title).sort(), ['New name', 'One', 'Two']);
+    });
+
     test('an unknown or malformed session is simply not found', async () => {
         for (const id of ['h-missing', 'missing', 'h-', 'g-1', "h-'%20OR%201=1--", '%E0%A4%A']) {
             assert.equal((await read(`/sessions/${id}`)).status, 404, id);
@@ -112,7 +134,7 @@ describe('reading sessions and trends', () => {
 
     test('only the offered trend lengths are accepted', async () => {
         assert.equal((await read('/trends')).status, 200);
-        for (const bad of ['0', '5', '99999', 'x', '-4']) assert.equal((await read(`/trends?weeks=${bad}`)).status, 400, bad);
+        for (const bad of ['0', '5', '99999', 'x', '-4', '', 'constructor', '__proto__']) assert.equal((await read(`/trends?weeks=${bad}`)).status, 400, bad);
     });
 
     test('reading stays cheap with years of history', async () => {

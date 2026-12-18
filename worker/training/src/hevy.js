@@ -2,8 +2,8 @@
 
 import { toIso, toLocalDate } from './dates.js';
 import {
-    countWorkouts, deleteWorkouts, findCurrent, pendingTemplates,
-    readState, saveTemplate, saveWorkouts, writeState,
+    clearUnreadable, countWorkouts, deleteWorkouts, findCurrent, markUnreadable, pendingTemplates,
+    readState, saveTemplate, saveWorkouts, templateFailed, writeState,
 } from './db.js';
 import { SourceError } from './errors.js';
 
@@ -12,7 +12,9 @@ const SET_TYPES = ['normal', 'warmup', 'dropset', 'failure'];
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const number = v => (Number.isFinite(v) ? v : null);
-const text = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+// Cutting can split an emoji in two, so a leftover first half is dropped.
+const text = (v, max) => (typeof v === 'string' && v.trim()
+    ? v.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : null);
 const id = v => (typeof v === 'string' && ID_PATTERN.test(v) ? v : null);
 
 // `notes` is Hevy's older field, used when the newer list is missing or empty.
@@ -86,28 +88,38 @@ export function cleanTemplate(raw) {
 
 const API = 'https://api.hevyapp.com/v1';
 const REQUEST_TIMEOUT_MS = 10_000;
+// A request already going when time runs out gets this long to finish.
+const GRACE_MS = 5_000;
 // Re-reads a little before the marker, in case clocks differ or a change lands mid-run.
 const OVERLAP_MS = 10 * 60_000;
 const RECOUNT_AFTER_MS = 24 * 60 * 60_000;
 
 // Per run. The free plan allows 50 outbound calls, 50 database queries and 10 ms of
-// processing, and reading a page takes about half a millisecond.
+// processing. A page takes about half a millisecond once warm, but the first one costs more.
 const PAGE_SIZE = 10; // Hevy's maximum
 const MAX_EVENT_PAGES = 5;
 const MAX_HISTORY_PAGES = 3;
 const MAX_TEMPLATES = 10;
+const TEMPLATES_PER_SAVE = 5;
+const MAX_TEMPLATE_FAILURES = 3;
 
 const ago = ms => new Date(Date.now() - ms).toISOString();
 
-// Returns parsed JSON, or null for a 404 that `isMissing` accepts.
+// What every step of a run needs. `deadline` is when to stop starting new work.
+function startRun(db, key, deadline) {
+    return { db, key, deadline, hasTime: () => Date.now() < deadline };
+}
+
+// Returns parsed JSON, or null for a 404 when `missingIsFine`.
 // Failures become a fixed code: Hevy's own text never travels further.
-async function request(key, path, isMissing) {
+async function request(run, path, missingIsFine = false) {
+    const timeLeft = run.deadline + GRACE_MS - Date.now();
     let response;
     try {
         response = await fetch(API + path, {
-            headers: { 'api-key': key },
+            headers: { 'api-key': run.key },
             redirect: 'manual', // following one would send the key to another address
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            signal: AbortSignal.timeout(Math.max(1_000, Math.min(REQUEST_TIMEOUT_MS, timeLeft))),
         });
     } catch {
         throw new SourceError('hevy_unavailable');
@@ -116,6 +128,7 @@ async function request(key, path, isMissing) {
     if (status === 401 || status === 403) throw new SourceError('hevy_key_rejected');
     if (status === 429) throw new SourceError('hevy_rate_limited');
     if (status >= 500) throw new SourceError('hevy_unavailable');
+    if (status === 404 && missingIsFine) return null;
 
     let body;
     try {
@@ -123,125 +136,163 @@ async function request(key, path, isMissing) {
     } catch {
         throw new SourceError('hevy_bad_response');
     }
-    if (status === 404 && isMissing(body)) return null;
+    // Hevy answers 404 to page 1 of an empty list. Any other 404 means the address has changed.
+    if (status === 404 && /page not found/i.test(body?.error ?? '')) return null;
     if (status !== 200 || !isObject(body)) throw new SourceError('hevy_bad_response');
     return body;
 }
 
-async function requestPage(key, path, name, page, query = {}) {
+async function requestPage(run, path, name, page, query = {}) {
     const params = new URLSearchParams({ page, pageSize: PAGE_SIZE, ...query });
-    // Hevy answers 404 when the page is past the end, for example on an empty account.
-    const pastEnd = body => page > 1 || /page not found/i.test(body?.error ?? '');
-    const body = await request(key, `${path}?${params}`, pastEnd);
-    if (!body) return { items: [], isLast: true };
+    const body = await request(run, `${path}?${params}`, page > 1);
+    if (!body) return { items: [], isLast: true }; // past the end
     if (!Array.isArray(body[name]) || !Number.isInteger(body.page_count)) throw new SourceError('hevy_bad_response');
     return { items: body[name], isLast: page >= body.page_count };
 }
 
 // Saves one page and the progress made by reading it together, so neither can happen alone.
-async function savePage(db, rawWorkouts, { deletedIds = [], progress = {} } = {}) {
-    const clean = rawWorkouts.map(cleanWorkout);
-    const usable = [...new Map(clean.filter(Boolean).map(item => [item.workout.id, item])).values()];
-    const current = usable.length ? await findCurrent(db, usable.map(item => item.workout)) : new Set();
-    const changed = usable.filter(item => !current.has(item.workout.id));
+async function savePage({ db }, rawWorkouts, { deletedIds = [], progress = {} } = {}) {
+    const usable = new Map();
+    const unreadable = [];
+    for (const raw of rawWorkouts) {
+        const item = cleanWorkout(raw);
+        if (item) usable.set(item.workout.id, item);
+        else if (id(raw?.id)) unreadable.push(raw.id);
+    }
+    const items = [...usable.values()];
+    const current = items.length ? await findCurrent(db, items.map(item => item.workout)) : new Set();
+    const changed = items.filter(item => !current.has(item.workout.id));
 
     const statements = [];
     if (deletedIds.length) statements.push(deleteWorkouts(db, deletedIds));
     if (changed.length) statements.push(...saveWorkouts(db, changed));
-    if (clean.includes(null)) progress = { ...progress, unreadable: 'yes' };
+    if (deletedIds.length || changed.length) statements.push(clearUnreadable(db, [...deletedIds, ...usable.keys()]));
+    if (unreadable.length) statements.push(markUnreadable(db, unreadable));
     if (Object.keys(progress).length) statements.push(writeState(db, 'hevy', progress));
     if (statements.length) await db.batch(statements);
 }
 
-async function readNewest(db, key) {
-    const { items } = await requestPage(key, '/workouts', 'workouts', 1);
-    await savePage(db, items);
+async function readNewest(run) {
+    const { items } = await requestPage(run, '/workouts', 'workouts', 1);
+    await savePage(run, items);
 }
 
 // Edits and deletions since the marker, newest first. A list too long for one run carries
 // on next time. The marker moves only after the last page.
-async function readEvents(db, key, state, hasTime) {
+async function readEvents(run, state) {
     const startedAt = state.events_started ?? ago(0);
-    const seen = new Set();
+    // Deletions are remembered between runs, so an older edit on a later page cannot undo one.
+    const deleted = new Set(JSON.parse(state.events_deleted ?? '[]'));
+    const seen = new Set(deleted);
     let page = Number(state.events_page ?? 1);
 
-    for (let n = 0; n < MAX_EVENT_PAGES && hasTime(); n++) {
-        const { items, isLast } = await requestPage(key, '/workouts/events', 'events', page, { since: state.cursor });
+    for (let n = 0; n < MAX_EVENT_PAGES && run.hasTime(); n++) {
+        const { items, isLast } = await requestPage(run, '/workouts/events', 'events', page, { since: state.cursor });
         const updated = [];
         const deletedIds = [];
         for (const event of items) {
-            const eventId = event?.type === 'deleted' ? event.id : event?.workout?.id;
-            if (seen.has(eventId)) continue; // a newer event for this workout was already handled
+            const eventId = id(event?.type === 'deleted' ? event.id : event?.workout?.id);
+            if (!eventId || seen.has(eventId)) continue; // a newer event was already handled
             seen.add(eventId);
-            if (event?.type === 'deleted') deletedIds.push(String(eventId));
-            else if (event?.type === 'updated') updated.push(event.workout);
+            if (event.type === 'deleted') deletedIds.push(eventId);
+            else updated.push(event.workout);
         }
+        deletedIds.forEach(deletedId => deleted.add(deletedId));
         page += 1;
-        await savePage(db, updated, {
+        await savePage(run, updated, {
             deletedIds,
             progress: isLast
-                ? { cursor: new Date(Date.parse(startedAt) - OVERLAP_MS).toISOString(), events_page: null, events_started: null }
-                : { events_page: page, events_started: startedAt },
+                ? {
+                    cursor: new Date(Date.parse(startedAt) - OVERLAP_MS).toISOString(),
+                    events_page: null, events_started: null, events_deleted: null,
+                }
+                : { events_page: page, events_started: startedAt, events_deleted: JSON.stringify([...deleted]) },
         });
         if (isLast) return;
     }
 }
 
-async function readHistory(db, key, state, hasTime) {
-    for (let n = 0; n < MAX_HISTORY_PAGES && state.history_page !== 'done' && hasTime(); n++) {
+async function readHistory(run, state) {
+    for (let n = 0; n < MAX_HISTORY_PAGES && state.history_page !== 'done' && run.hasTime(); n++) {
         const page = Number(state.history_page);
-        const { items, isLast } = await requestPage(key, '/workouts', 'workouts', page);
+        const { items, isLast } = await requestPage(run, '/workouts', 'workouts', page);
         state.history_page = isLast ? 'done' : String(page + 1);
-        await savePage(db, items, { progress: { history_page: state.history_page } });
-    }
-}
-
-// Looks up the type of each exercise seen so far, which decides whether its weight counts.
-async function readTemplates(db, key, hasTime) {
-    const found = [];
-    try {
-        for (const templateId of await pendingTemplates(db, MAX_TEMPLATES)) {
-            if (!hasTime()) break;
-            const raw = await request(key, `/exercise_templates/${encodeURIComponent(templateId)}`, () => true);
-            // A deleted exercise is saved blank, so it is not asked for again.
-            found.push(saveTemplate(db, templateId, cleanTemplate(raw)));
-        }
-    } finally {
-        if (found.length) await db.batch(found);
+        const progress = { history_page: state.history_page };
+        if (isLast) progress.imported = 'yes'; // stays set while later re-checks run
+        await savePage(run, items, { progress });
     }
 }
 
 // Compares totals. Deleting a workout during the import can shift another off the page being
-// read, so a shortfall starts the history again, at most once a day.
-async function checkCount(db, key, state) {
-    const { workout_count: remote } = await request(key, '/workouts/count', () => false);
+// read, so a new shortfall reads the history again, at most once a day. A shortfall that
+// survives a full re-read cannot be fixed that way, so it is accepted.
+async function checkCount(run, state) {
+    const { workout_count: remote } = await request(run, '/workouts/count');
     if (!Number.isInteger(remote)) throw new SourceError('hevy_bad_response');
     const progress = { remote_count: remote };
-    const restartedLately = state.history_restarted_at > ago(RECOUNT_AFTER_MS);
-    if (state.history_page === 'done' && !restartedLately && await countWorkouts(db) < remote) {
-        Object.assign(progress, { history_page: '1', history_restarted_at: ago(0) });
+
+    if (state.history_page === 'done') {
+        const shortfall = Math.max(0, remote - await countWorkouts(run.db));
+        const accepted = Number(state.accepted_shortfall ?? 0);
+        const restartedLately = state.history_restarted_at > ago(RECOUNT_AFTER_MS);
+        if (state.rechecking === 'yes') {
+            Object.assign(progress, { rechecking: null, accepted_shortfall: shortfall });
+        } else if (shortfall < accepted) {
+            progress.accepted_shortfall = shortfall;
+        } else if (shortfall > accepted && !restartedLately) {
+            Object.assign(progress, { history_page: '1', rechecking: 'yes', history_restarted_at: ago(0) });
+        }
     }
-    await writeState(db, 'hevy', progress).run();
+    await writeState(run.db, 'hevy', progress).run();
 }
 
-// One run. `deadline` is when to stop starting new work; progress is saved after each page.
+// Looks up the type of each exercise seen so far, which decides whether its weight counts.
+// A single failed lookup is tried again later rather than failing a run that saved its workouts.
+async function readTemplates(run) {
+    const ids = await pendingTemplates(run.db, MAX_TEMPLATES);
+    let failures = 0;
+    let statements = [];
+    const save = async () => {
+        if (statements.length) await run.db.batch(statements);
+        statements = [];
+    };
+    try {
+        for (const templateId of ids) {
+            if (!run.hasTime() || failures >= MAX_TEMPLATE_FAILURES) break;
+            try {
+                const raw = await request(run, `/exercise_templates/${encodeURIComponent(templateId)}`, true);
+                // A deleted exercise is saved blank, so it is not asked for again.
+                statements.push(saveTemplate(run.db, templateId, cleanTemplate(raw)));
+            } catch (error) {
+                if (!['hevy_unavailable', 'hevy_bad_response'].includes(error.code)) throw error;
+                failures += 1;
+                statements.push(templateFailed(run.db, templateId));
+            }
+            if (statements.length >= TEMPLATES_PER_SAVE) await save();
+        }
+    } finally {
+        await save();
+    }
+}
+
 export async function syncHevy(db, key, deadline) {
-    const hasTime = () => Date.now() < deadline;
+    const run = startRun(db, key, deadline);
     const state = await readState(db, 'hevy');
     if (!state.cursor) {
         state.cursor = ago(OVERLAP_MS);
         state.history_page = '1';
         await writeState(db, 'hevy', { cursor: state.cursor, history_page: '1' }).run();
     }
-    await readNewest(db, key);
-    await readEvents(db, key, state, hasTime);
-    await readHistory(db, key, state, hasTime);
-    await readTemplates(db, key, hasTime);
-    await checkCount(db, key, state);
+    await readNewest(run);
+    await readEvents(run, state);
+    await readHistory(run, state);
+    if (run.hasTime()) await checkCount(run, state);
+    if (run.hasTime()) await readTemplates(run);
 }
 
 // The short version, for a webhook that arrived while a run was finishing.
 export async function syncHevyNewest(db, key, deadline) {
-    await readNewest(db, key);
-    await readTemplates(db, key, () => Date.now() < deadline);
+    const run = startRun(db, key, deadline);
+    await readNewest(run);
+    if (run.hasTime()) await readTemplates(run);
 }

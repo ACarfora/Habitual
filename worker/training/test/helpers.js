@@ -66,16 +66,22 @@ export function json(body, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+// Blank by default, so a developer's real .dev.vars can never reach a test.
+const NO_SECRETS = { TRAINING_READ_TOKEN: '', HEVY_WEBHOOK_SECRET: '', HEVY_API_KEY: '', DEV_ORIGIN: '' };
+
+// Rejects when the caller's time limit passes, as a real fetch would.
+const aborted = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+
 export async function startWorker(secrets = SECRETS) {
     const hevy = new FakeHevy();
     globalThis.fetch = async (input, init) => {
         const request = input instanceof Request ? input : new Request(input, init);
         const host = new URL(request.url).hostname;
-        if (host === 'api.hevyapp.com') return hevy.handle(request);
+        if (host === 'api.hevyapp.com') return Promise.race([hevy.handle(request), aborted(request.signal)]);
         if (host === 'localhost' || host === '127.0.0.1') return realFetch(input, init);
         throw new Error(`Test tried to reach ${host}`);
     };
-    const server = createTestHarness({ root, workers: [{ configPath: 'wrangler.toml', secrets }] });
+    const server = createTestHarness({ root, workers: [{ configPath: 'wrangler.toml', secrets: { ...NO_SECRETS, ...secrets } }] });
     await server.listen();
     const worker = server.getWorker();
     await worker.applyD1Migrations('DB');
@@ -94,10 +100,14 @@ export async function startWorker(secrets = SECRETS) {
         cron: () => worker.scheduled({ cron: '7,37 * * * *' }),
         rows: async (sql, ...args) => (await DB.prepare(sql).bind(...args).all()).results,
         async clear() {
+            // A webhook's work carries on after its reply: let it finish before the next test.
+            for (let i = 0; i < 200 && await DB.prepare('SELECT locked_until FROM sync_lock').first('locked_until') > Date.now(); i++) {
+                await new Promise(r => setTimeout(r, 10));
+            }
             hevy.reset();
             server.clearLogs();
             await DB.batch([
-                'DELETE FROM workouts', 'DELETE FROM exercise_templates', 'DELETE FROM sync_state',
+                'DELETE FROM workouts', 'DELETE FROM exercise_templates', 'DELETE FROM sync_state', 'DELETE FROM unreadable_workouts',
                 'UPDATE sync_lock SET locked_until = 0, started_at = 0, owner = NULL, rerun = 0',
             ].map(sql => DB.prepare(sql)));
         },

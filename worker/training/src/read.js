@@ -5,21 +5,28 @@ import { countWorkouts, readState } from './db.js';
 import { RequestError } from './errors.js';
 
 const SESSIONS_PER_PAGE = 20;
-const TREND_WEEKS = { 4: 4, 12: 12, 52: 52 };
+const TREND_WEEKS = ['4', '12', '52'];
 const DEFAULT_WEEKS = '12';
 
 export async function getStatus(env) {
-    const [state, workouts] = await Promise.all([readState(env.DB, 'hevy'), countWorkouts(env.DB)]);
+    const count = sql => env.DB.prepare(sql).first('n');
+    const [state, workouts, unreadable, pending] = await Promise.all([
+        readState(env.DB, 'hevy'),
+        countWorkouts(env.DB),
+        count('SELECT COUNT(*) AS n FROM unreadable_workouts'),
+        count('SELECT COUNT(*) AS n FROM exercise_templates WHERE fetched_at IS NULL'),
+    ]);
     return {
         hevy: {
             configured: Boolean((env.HEVY_API_KEY || '').trim()),
             last_attempt: state.last_attempt ?? null,
             last_success: state.last_success ?? null,
             last_error: state.last_error ?? null,
-            history_complete: state.history_page === 'done',
+            history_complete: state.imported === 'yes',
             workouts,
             workouts_in_hevy: state.remote_count == null ? null : Number(state.remote_count),
-            unreadable_workouts: state.unreadable === 'yes',
+            unreadable_workouts: unreadable,
+            exercises_pending: pending, // not looked up yet, so counted as ordinary weights
         },
     };
 }
@@ -100,10 +107,10 @@ export function trends(db, weeks) {
 }
 
 export async function getTrends(env, query) {
-    const weeks = TREND_WEEKS[query.get('weeks') ?? DEFAULT_WEEKS];
-    if (!weeks) throw new RequestError();
+    const weeks = query.get('weeks') ?? DEFAULT_WEEKS;
+    if (!TREND_WEEKS.includes(weeks)) throw new RequestError();
 
-    const [points, weekly] = (await env.DB.batch(trends(env.DB, weeks))).map(r => r.results);
+    const [points, weekly] = (await env.DB.batch(trends(env.DB, Number(weeks)))).map(r => r.results);
     const exercises = new Map();
     for (const { template_id, title, date, e1rm_kg } of points) {
         const key = template_id ?? title;

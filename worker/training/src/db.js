@@ -60,13 +60,23 @@ export function deleteWorkouts(db, ids) {
     return db.prepare('DELETE FROM workouts WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids));
 }
 
+export function markUnreadable(db, ids) {
+    return db.prepare(`
+        INSERT INTO unreadable_workouts (id) SELECT value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING
+    `).bind(JSON.stringify(ids));
+}
+
+export function clearUnreadable(db, ids) {
+    return db.prepare('DELETE FROM unreadable_workouts WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids));
+}
+
 export async function countWorkouts(db) {
     return db.prepare('SELECT COUNT(*) AS n FROM workouts').first('n');
 }
 
 export async function pendingTemplates(db, limit) {
     const { results } = await db.prepare(
-        'SELECT id FROM exercise_templates WHERE fetched_at IS NULL LIMIT ?'
+        'SELECT id FROM exercise_templates WHERE fetched_at IS NULL ORDER BY attempts, id LIMIT ?'
     ).bind(limit).all();
     return results.map(row => row.id);
 }
@@ -75,6 +85,10 @@ export function saveTemplate(db, id, fields) {
     return db.prepare(`
         UPDATE exercise_templates SET title = ?, type = ?, primary_muscle = ?, fetched_at = ? WHERE id = ?
     `).bind(fields?.title ?? null, fields?.type ?? null, fields?.primary_muscle ?? null, Date.now(), id);
+}
+
+export function templateFailed(db, id) {
+    return db.prepare('UPDATE exercise_templates SET attempts = attempts + 1 WHERE id = ?').bind(id);
 }
 
 export async function readState(db, source) {

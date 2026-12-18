@@ -74,7 +74,7 @@ A private page that joins each Hevy workout to its Garmin recording and to that 
 - Four separate Worker secrets: `HEVY_API_KEY` (can also write to Hevy), `GARMIN_API_KEY` (expires within a year), `HEVY_WEBHOOK_SECRET`, `TRAINING_READ_TOKEN`. Only the read token ever reaches a browser. It is pasted in, never taken from a URL.
 - Fail closed: a missing or short token or webhook secret returns 503. A missing source key only skips that source. Do not copy `authenticate()` from `sync-worker.js`, which accepts `Bearer undefined` when its secret is unset.
 - Compare tokens with `crypto.subtle.timingSafeEqual` on hashes, with no `===` fallback. Rate-limit failures.
-- Ignore the webhook body; a valid call only means "check Hevy now". Webhook, refresh and schedule share one lock.
+- Ignore the webhook body; a valid call only means "check Hevy now". Webhook, refresh and schedule share one lock. The 60-second gap applies to refresh only, on purpose.
 - Store named fields only, never raw payloads. Never store GPS, place names, account names, profile IDs or photo URLs.
 - Never log or return upstream text, tokens or health values; use fixed error codes. Responses send `Cache-Control: no-store`. The Garmin access token stays in memory.
 - A 401, or "Forget this device", clears the stored training token and the cached copy.

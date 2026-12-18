@@ -20,7 +20,8 @@ CREATE TABLE exercise_templates (
     title           TEXT,
     type            TEXT,
     primary_muscle  TEXT,
-    fetched_at      INTEGER
+    fetched_at      INTEGER,
+    attempts        INTEGER NOT NULL DEFAULT 0  -- failed lookups, so one bad ID cannot block the rest
 );
 CREATE INDEX idx_templates_pending ON exercise_templates (id) WHERE fetched_at IS NULL;
 
@@ -51,6 +52,9 @@ CREATE TABLE sets (
     FOREIGN KEY (workout_id, exercise_position)
         REFERENCES exercises (workout_id, position) ON DELETE CASCADE
 ) WITHOUT ROWID;
+
+-- Workouts Hevy sent without a usable date or exercise list. Cleared once a good copy arrives.
+CREATE TABLE unreadable_workouts (id TEXT PRIMARY KEY) WITHOUT ROWID;
 
 -- Progress and results per source, e.g. ('hevy', 'cursor', '2026-...').
 CREATE TABLE sync_state (

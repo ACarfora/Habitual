@@ -5,6 +5,8 @@ import { SourceError } from './errors.js';
 import { syncHevy, syncHevyNewest } from './hevy.js';
 
 const LOCK_MS = 3 * 60_000;
+// For the refresh button only. A webhook always runs, or a workout finished just after a
+// scheduled run would wait half an hour.
 const MANUAL_GAP_MS = 60_000;
 // Cloudflare stops work 30 seconds after a webhook has been answered.
 const TIME_LIMIT_MS = { schedule: 2 * 60_000, manual: 25_000, webhook: 20_000 };
@@ -37,19 +39,21 @@ async function freeLock(db, owner) {
     await db.prepare('UPDATE sync_lock SET locked_until = 0, owner = NULL WHERE id = 1 AND owner = ?').bind(owner).run();
 }
 
-// Runs one source and records how it went. Only fixed codes are stored.
-async function collect(db, source, key, work) {
+// Runs one source and records how it went. Only fixed codes are stored. Returns true if it
+// worked. `isExtra` is a second look after a failure: it must not make that failure look fixed.
+async function collect(db, source, key, work, isExtra = false) {
     // Written first: if Cloudflare cuts a run off, an attempt with no result is the only trace.
     await writeState(db, source, { last_attempt: new Date().toISOString() }).run();
     const result = {};
     try {
         if (!key) throw new SourceError(`${source}_key_missing`);
         await work();
-        Object.assign(result, { last_success: new Date().toISOString(), last_error: null });
+        if (!isExtra) Object.assign(result, { last_success: new Date().toISOString(), last_error: null });
     } catch (error) {
         result.last_error = error instanceof SourceError ? error.code : 'sync_failed';
     }
-    await writeState(db, source, result).run();
+    if (Object.keys(result).length) await writeState(db, source, result).run();
+    return !result.last_error;
 }
 
 // Returns false if another run is going, or a refresh was asked for too soon.
@@ -61,9 +65,9 @@ export async function runSync(env, trigger) {
 
     if (!await takeLock(db, owner, trigger)) return false;
     try {
-        await collect(db, 'hevy', key, () => syncHevy(db, key, deadline));
-        if (await freeLockUnlessAsked(db, owner)) {
-            await collect(db, 'hevy', key, () => syncHevyNewest(db, key, deadline));
+        const worked = await collect(db, 'hevy', key, () => syncHevy(db, key, deadline));
+        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) {
+            await collect(db, 'hevy', key, () => syncHevyNewest(db, key, deadline), !worked);
         }
     } finally {
         await freeLock(db, owner);
