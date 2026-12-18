@@ -101,6 +101,8 @@ body.dark {
 }
 
 /* Theme fade transition on key surfaces */
+.training-title,
+.training-desc,
 .sidebar,
 .top-bar,
 .archive-card,
