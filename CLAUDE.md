@@ -68,7 +68,7 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 ## Training dashboard (in progress on `training-v2`)
 A private page that joins each Hevy workout to its Garmin recording and to that day's recovery. It leads with the latest session, then earlier sessions, this week against last week, and trends. Historic data only, never live.
 
-**Status:** Phase 1 (old block tracker removed, site hardened) is done. Next: 2. Worker, D1 and Hevy. 3. Garmin and pairing. 4. Page with latest session and history. 5. Trends, weekly view, release. Stop at the end of each phase for the user to check. Nothing merges to `main` until Phase 5. Charts and visual design are out of scope here and get their own plan later; present figures plainly in the existing style.
+**Status:** Phase 1 (old block tracker removed, site hardened) is done. Phase 2 (Worker, D1 and Hevy) was signed off on 21 Dec 2026: the Worker is deployed and collecting Hevy, with 164 of 164 workouts loaded. Next: 3. Garmin and pairing. 4. Page with latest session and history. 5. Trends, weekly view, release. Stop at the end of each phase for the user to check. Nothing merges to `main` until Phase 5. Charts and visual design are out of scope here and get their own plan later; present figures plainly in the existing style.
 
 **Security rules**
 - Four separate Worker secrets: `HEVY_API_KEY` (can also write to Hevy), `GARMIN_API_KEY` (expires within a year), `HEVY_WEBHOOK_SECRET`, `TRAINING_READ_TOKEN`. Only the read token ever reaches a browser. It is pasted in, never taken from a URL.
