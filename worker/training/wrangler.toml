@@ -6,9 +6,11 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 preview_urls = false
 
-# Minutes past the hour on purpose: Hevy asks clients to avoid the hour itself. Times are UTC.
+# Every 3 hours at 7 minutes past (00:07, 03:07 ... UTC). New workouts arrive by webhook within
+# seconds, so this only catches edits, deletions and anything missed. Fewer runs keeps us inside
+# the free plan in practice. Hevy asks clients to avoid the hour itself.
 [triggers]
-crons = ["7,37 * * * *"]
+crons = ["7 */3 * * *"]
 
 # Logs could capture health data, so none are kept.
 [observability]

@@ -86,4 +86,5 @@ A private page that joins each Hevy workout to its Garmin recording and to that 
 - Garmin's personal API has no training readiness or training status.
 - Volume and 1RM count only `weight_reps` exercises. For weighted or assisted bodyweight moves the logged weight is not the weight lifted.
 - Check rows read when changing a view (5 million a day free). `v_exercise_e1rm` is written so a date filter reaches the workouts first; a plain join reads every set ever.
+- CPU: runs measure about 19 ms against the free plan's 10 ms, mostly start-up cost that code changes can't remove. Cloudflare has allowed them (decided 21 Dec 2026: stay on the free plan, keep runs few, and move to the paid plan if the dashboard's error rate rises above 0%). Hevy runs every 3 hours plus its webhook; Garmin runs after each workout plus once or twice a day.
 - Cloudflare's free plan allows 50 outbound calls, 50 D1 queries and 10 ms CPU per run, so load history in small resumable units.

@@ -6,7 +6,7 @@ import { syncHevy, syncHevyNewest } from './hevy.js';
 
 const LOCK_MS = 3 * 60_000;
 // For the refresh button only. A webhook always runs, or a workout finished just after a
-// scheduled run would wait half an hour.
+// scheduled run would wait up to three hours.
 const MANUAL_GAP_MS = 60_000;
 // Cloudflare stops work 30 seconds after a webhook has been answered.
 const TIME_LIMIT_MS = { schedule: 2 * 60_000, manual: 25_000, webhook: 20_000 };

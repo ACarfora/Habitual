@@ -97,7 +97,7 @@ export async function startWorker(secrets = SECRETS) {
             method: 'POST', body,
             headers: { Origin: ORIGIN, Authorization: `Bearer ${READ_TOKEN}`, ...headers },
         }),
-        cron: () => worker.scheduled({ cron: '7,37 * * * *' }),
+        cron: () => worker.scheduled({ cron: '7 */3 * * *' }),
         rows: async (sql, ...args) => (await DB.prepare(sql).bind(...args).all()).results,
         async clear() {
             // A webhook's work carries on after its reply: let it finish before the next test.
