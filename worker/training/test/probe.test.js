@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { describeShape, askHidden, failureMessage, main } from '../scripts/garmin-probe.mjs';
+import { describeShape, askHidden, failureMessage, main, londonToday, addDays, weightUnit, mentionsDate, hasDateBefore } from '../scripts/garmin-probe.mjs';
 
 // Invented values, each with a marker that must never appear in the output.
 const payload = {
@@ -70,7 +70,7 @@ const CLAIMS = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) +
 const TOKEN = `eyJhbGciOiJIUzI1NiJ9.${CLAIMS}.SECRET-SIGNATURE`;
 
 // Runs the whole probe against a fake Garmin. Replies can be swapped per test.
-async function fakeRun(replies = {}) {
+async function fakeRun(replies = {}, options) {
     const seen = [];
     const printed = [];
     const realFetch = globalThis.fetch;
@@ -78,6 +78,8 @@ async function fakeRun(replies = {}) {
     globalThis.fetch = async (url, init) => {
         seen.push({ url: String(url), method: init.method, auth: init.headers.Authorization, redirect: init.redirect });
         const path = new URL(url).pathname;
+        const routed = replies.route?.(new URL(url));
+        if (routed) return routed;
         if (path.endsWith('/token')) return replies.token?.() ?? new Response(TOKEN, { headers: { 'content-type': 'text/plain' } });
         if (path.includes('activitylist')) return replies.activities?.() ?? Response.json([{ ...payload, activityId: 987654321, activityType: { typeKey: 'strength_training' } }]);
         if (path.includes('/hrv-service/')) return new Response(null, { status: 204 });
@@ -86,7 +88,7 @@ async function fakeRun(replies = {}) {
     };
     console.log = (...args) => printed.push(args.join(' '));
     try {
-        await main(KEY);
+        await main(KEY, undefined, options);
     } finally {
         globalThis.fetch = realFetch;
         console.log = realLog;
@@ -352,4 +354,168 @@ test('odd token claims are described sensibly', async () => {
     assert.match(hour.output, /lasts about 1 hour$/m);
     const list = await fakeRun({ token: () => new Response(jwt(['x']), { headers: { 'content-type': 'text/plain' } }) });
     assert.match(list.output, /not a JWT/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Dates and the yes/no checks for Phase 3 (run with: npm run probe:checks).
+
+// 23:30 UTC on 30 June is already 1 July in London (summer time).
+const NOW = Date.UTC(2026, 5, 30, 23, 30);
+const TODAY = '2026-07-01';
+
+test('today is the London date, and days are counted on the calendar', () => {
+    assert.equal(londonToday(NOW), TODAY);
+    assert.equal(londonToday(Date.UTC(2026, 11, 31, 23, 30)), '2026-12-31');
+    assert.equal(addDays('2026-10-25', 1), '2026-10-26');
+    assert.equal(addDays('2026-03-29', -1), '2026-03-28');
+    assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+    assert.equal(addDays('2026-01-01', -1), '2025-12-31');
+    assert.equal(addDays(TODAY, -27), '2026-06-04');
+});
+
+test('the shape run asks for ranges that end today, not yesterday', async () => {
+    const { seen } = await fakeRun({}, { now: NOW });
+    const urls = seen.map(c => c.url);
+    assert.ok(urls.some(u => u.endsWith(`/weight-service/weight/range/${addDays(TODAY, -29)}/${TODAY}`)), urls.join('\n'));
+    assert.ok(urls.some(u => u.includes(`dailySleepSummariesByDate?startDate=${addDays(TODAY, -6)}&endDate=${TODAY}`)), urls.join('\n'));
+    assert.ok(urls.some(u => u.endsWith(`/hrv-service/hrv/daily/${addDays(TODAY, -6)}/${TODAY}`)), urls.join('\n'));
+});
+
+test('weight unit is judged without showing the weight', () => {
+    assert.equal(weightUnit({ dailyWeightSummaries: [{ latestWeight: { weight: 80500 } }], totalAverage: { weight: 80500 } }), 'grams');
+    assert.equal(weightUnit({ nextDateWeight: { weight: 80.5 } }), 'kg');
+    assert.equal(weightUnit({ dailyWeightSummaries: [], totalAverage: { weight: null } }), 'none');
+    assert.equal(weightUnit({ a: { weight: 80500 }, b: { weight: 80.5 } }), 'unclear');
+    assert.equal(weightUnit({ weight: '80500' }), 'none');
+});
+
+test('dates in a reply are compared, never shown', () => {
+    const body = { hrvSummaries: [{ calendarDate: '2026-06-03' }, { calendarDate: TODAY }], other: { summaryDate: '2026-06-30' } };
+    assert.equal(mentionsDate(body, TODAY), true);
+    assert.equal(mentionsDate(body, '2026-06-29'), false);
+    assert.equal(hasDateBefore(body, addDays(TODAY, -7)), true);
+    assert.equal(hasDateBefore({ list: [{ calendarDate: TODAY }] }, addDays(TODAY, -7)), false);
+    assert.equal(hasDateBefore({ calendarDate: 'not a date' }, TODAY), false);
+});
+
+// A fake Garmin for the checks run. Every value carries a marker that must not be printed.
+function checksGarmin({ grams = true, longRanges = true, tomorrowOk = true, weightReply, ninetyStatus } = {}) {
+    const today = TODAY;
+    const old = addDays(today, -20);
+    return url => {
+        const path = url.pathname;
+        const p = url.searchParams;
+        const endOf = () => p.get('endDate') ?? path.split('/').at(-1);
+        const startOf = () => p.get('startDate') ?? path.split('/').at(-2);
+        if (path.endsWith('/token')) return new Response(TOKEN, { headers: { 'content-type': 'text/plain' } });
+        if (startOf()?.startsWith('2010') || p.get('date')?.startsWith('2010') || p.get('calendarDate')?.startsWith('2010')) {
+            return path.includes('/hrv-service/') || path.includes('/sleep-service/') ? new Response(null, { status: 204 }) : Response.json({});
+        }
+        if (endOf() > today && !tomorrowOk) return new Response('SECRET-ERROR', { status: 400 });
+        if (path.includes('/weight-service/') && ninetyStatus && startOf() === addDays(today, -89)) return new Response(null, { status: ninetyStatus });
+        if (path.includes('/weight-service/') && weightReply) return weightReply();
+        if (path.includes('/weight-service/')) {
+            const w = grams ? 80512 : 80.512;
+            return Response.json({ dailyWeightSummaries: [{ summaryDate: today, numOfWeightEntries: 3, latestWeight: { weight: w, calendarDate: today, timestampGMT: 1782864000123 } }], totalAverage: { weight: w } });
+        }
+        if (path.includes('/sleep-service/')) {
+            const nights = [{ calendarDate: today, sleepTimeSeconds: 27123 }];
+            if (longRanges && startOf() < addDays(today, -7)) nights.push({ calendarDate: old, sleepTimeSeconds: 25321 });
+            return Response.json(nights);
+        }
+        if (path.includes('/hrv-service/')) {
+            const nights = [{ calendarDate: today, lastNightAvg: 61 }];
+            if (longRanges && startOf() < addDays(today, -7)) nights.push({ calendarDate: old, lastNightAvg: 59 });
+            return Response.json({ hrvSummaries: nights });
+        }
+        if (path.includes('activitylist')) {
+            const limit = Number(p.get('limit'));
+            return Response.json(Array.from({ length: limit }, (_, i) => ({ activityId: 900000 + i, activityName: 'SECRET-ACT' })));
+        }
+        return Response.json({ SECRET: 1 });
+    };
+}
+
+test('the checks print yes/no answers and never a value, date or count', async () => {
+    const { output } = await fakeRun({ route: checksGarmin() }, { now: NOW, mode: 'checks' });
+    for (const secret of ['SECRET', '80512', '80.5', '2026-', '27123', '25321', '61', '59', '900000', '1782864000', 'abc123', 'eyJ']) {
+        assert.ok(!output.includes(secret), `"${secret}" leaked:\n${output}`);
+    }
+    assert.match(output, /weight is in grams: yes/);
+    assert.match(output, /today's weigh-in is in the range: yes/);
+    assert.match(output, /Sleep over 14 days: reply 200, includes nights older than a week: yes/);
+    assert.match(output, /Sleep over 28 days: reply 200, includes nights older than a week: yes/);
+    assert.match(output, /HRV over 14 days: reply 200, includes nights older than a week: yes/);
+    assert.match(output, /HRV over 28 days: reply 200, includes nights older than a week: yes/);
+    assert.match(output, /Activity list with 20 per page: reply 200, more than 10 returned: yes/);
+    assert.match(output, /Weight over 90 days: reply 200, accepted: yes/);
+    assert.match(output, /Weight ending tomorrow: reply 200, accepted: yes/);
+    assert.match(output, /Sleep ending tomorrow: reply 200, accepted: yes/);
+    assert.match(output, /HRV ending tomorrow: reply 200, accepted: yes/);
+    assert.match(output, /Sleep, a range with no data: reply 204/);
+    assert.match(output, /HRV, a range with no data: reply 204/);
+    assert.match(output, /Weight, a range with no data: reply 200/);
+    assert.match(output, /Daily summary, a day with no data: reply 200/);
+    assert.match(output, /Heart rate, a day with no data: reply 200/);
+    assert.match(output, /dailyWeightSummaries: list \(one\) of/);
+});
+
+test('the checks report no when Garmin refuses longer or future ranges, or sends kg', async () => {
+    const { output } = await fakeRun({ route: checksGarmin({ grams: false, longRanges: false, tomorrowOk: false }) }, { now: NOW, mode: 'checks' });
+    assert.ok(!/SECRET|80\.5|2026-/.test(output), output);
+    assert.match(output, /weight is in grams: no, it looks like kg/);
+    assert.match(output, /Sleep over 28 days: reply 200, includes nights older than a week: no/);
+    assert.match(output, /Weight ending tomorrow: reply 400, accepted: no/);
+    assert.match(output, /HRV ending tomorrow: reply 400, accepted: no/);
+});
+
+test('the checks only read from Garmin, with dates the probe works out itself', async () => {
+    const { seen } = await fakeRun({ route: checksGarmin() }, { now: NOW, mode: 'checks' });
+    assert.equal(seen[0].method, 'POST');
+    assert.ok(seen.slice(1).every(c => c.method === 'GET'));
+    assert.ok(seen.every(c => c.url.startsWith('https://personal.connectapi.garmin.com/') && c.redirect === 'manual'));
+    assert.equal(seen.length, 16, seen.map(c => c.url).join('\n'));
+    const tomorrow = addDays(TODAY, 1);
+    assert.ok(seen.some(c => c.url.endsWith(`/weight-service/weight/range/${addDays(TODAY, -29)}/${TODAY}`)));
+    assert.ok(seen.some(c => c.url.endsWith(`/weight-service/weight/range/${addDays(TODAY, -89)}/${TODAY}`)));
+    assert.ok(seen.some(c => c.url.endsWith(`/hrv-service/hrv/daily/${addDays(TODAY, -27)}/${TODAY}`)));
+    assert.ok(seen.some(c => c.url.includes(`startDate=${addDays(TODAY, -13)}&endDate=${TODAY}`)));
+    assert.ok(seen.some(c => c.url.endsWith(`/weight-service/weight/range/${addDays(TODAY, -6)}/${tomorrow}`)));
+    assert.ok(seen.some(c => c.url.includes('start=0&limit=20')));
+    for (const c of seen.slice(1)) {
+        for (const date of c.url.match(/\d{4}-\d{2}-\d{2}/g) ?? []) assert.match(date, /^(2026-0[4-7]-\d{2}|2010-01-0\d)$/, c.url);
+    }
+});
+
+// Findings from the review of the checks.
+
+test('a weigh-in that Garmin lists only next to the range does not count as inside it', async () => {
+    const weightReply = () => Response.json({
+        dailyWeightSummaries: [],
+        totalAverage: { weight: null },
+        previousDateWeight: null,
+        nextDateWeight: { calendarDate: TODAY, weight: 80512, timestampGMT: 1782864000123 },
+    });
+    const { output } = await fakeRun({ route: checksGarmin({ weightReply }) }, { now: NOW, mode: 'checks' });
+    assert.ok(!/80512|2026-|1782864000/.test(output), output);
+    assert.match(output, /weight is in grams: no weigh-ins found/);
+    assert.match(output, /today's weigh-in is in the range: no/);
+    assert.match(output, /today's weigh-in is only just after the range: yes/);
+});
+
+test('an average weight that is not a whole number still counts as grams', () => {
+    assert.equal(weightUnit([{ latestWeight: { weight: 80500 } }, { latestWeight: { weight: 80601 }, average: { weight: 80550.5 } }]), 'grams');
+});
+
+test('answers are not given when the weight request failed', async () => {
+    const weightReply = () => new Response('SECRET-ERROR', { status: 500 });
+    const { output } = await fakeRun({ route: checksGarmin({ weightReply }) }, { now: NOW, mode: 'checks' });
+    assert.ok(!/SECRET/.test(output), output);
+    assert.match(output, /weight is in grams: not answered/);
+    assert.match(output, /today's weigh-in is in the range: not answered/);
+});
+
+test('a 90-day weight range answered with no content counts as accepted, like the other ranges', async () => {
+    const { output } = await fakeRun({ route: checksGarmin({ ninetyStatus: 204 }) }, { now: NOW, mode: 'checks' });
+    assert.match(output, /Weight over 90 days: reply 204, accepted: yes/);
 });

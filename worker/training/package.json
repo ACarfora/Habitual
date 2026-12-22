@@ -6,7 +6,8 @@
     "test": "node --test test/*.test.js",
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
-    "probe": "node scripts/garmin-probe.mjs"
+    "probe": "node scripts/garmin-probe.mjs",
+    "probe:checks": "node scripts/garmin-probe.mjs --checks"
   },
   "devDependencies": {
     "miniflare": "5.20261210.1",

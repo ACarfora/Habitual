@@ -1,6 +1,7 @@
 // Garmin probe: shows the SHAPE of the data the Garmin Personal API returns, never the values.
 //
 // Run on your own Mac, from worker/training:   npm run probe
+//                                   or:        npm run probe:checks  (yes/no answers for Phase 3)
 //
 // It asks for your Garmin Personal API key (typing hidden), swaps it for a short-lived access
 // token, then reads one recent sample of each kind of data the dashboard needs. For each, it
@@ -339,8 +340,51 @@ export function askHidden(question, io = {}) {
 }
 
 const london = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' });
-const dayKey = date => london.format(date);
-const daysAgo = n => dayKey(new Date(Date.now() - n * 86_400_000));
+
+// Today's date in London, and calendar arithmetic on YYYY-MM-DD dates. Steps of 24 hours would
+// skip or repeat a day when the clocks change.
+export function londonToday(now = Date.now()) {
+    return london.format(new Date(now));
+}
+
+export function addDays(date, days) {
+    const [year, month, day] = date.split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+// Every value stored under `key`, at any depth. Used for yes/no answers only, never printed.
+function valuesOf(value, key, found = [], depth = 0) {
+    if (depth > 8 || !value || typeof value !== 'object') return found;
+    for (const [name, child] of Object.entries(value)) {
+        if (name === key) found.push(child);
+        valuesOf(child, key, found, depth + 1);
+    }
+    return found;
+}
+
+// Whether the weights in a reply are grams (80.5 kg sent as 80500) or kg. The weights themselves
+// are never shown. Averages need not be whole numbers, so only the size is checked.
+export function weightUnit(body) {
+    const weights = valuesOf(body, 'weight').filter(w => typeof w === 'number' && Number.isFinite(w));
+    if (!weights.length) return 'none';
+    if (weights.every(w => w >= 20_000 && w <= 400_000)) return 'grams';
+    if (weights.every(w => w >= 20 && w <= 400)) return 'kg';
+    return 'unclear';
+}
+
+const datesIn = body => ['calendarDate', 'summaryDate', 'date']
+    .flatMap(key => valuesOf(body, key))
+    .filter(value => typeof value === 'string' && DATE.test(value));
+
+export function mentionsDate(body, date) {
+    return datesIn(body).includes(date);
+}
+
+export function hasDateBefore(body, date) {
+    return datesIn(body).some(found => found < date);
+}
+
+const yes = answer => (answer ? 'yes' : 'no');
 
 async function call(path, headers, method = 'GET') {
     const started = Date.now();
@@ -432,23 +476,32 @@ function reportToken(result) {
 }
 
 // `key` is passed in only by the tests; normally it is typed.
-export async function main(key, io) {
+// `options.mode` is 'shapes' (npm run probe) or 'checks' (npm run probe:checks). `options.now`
+// is set only by the tests.
+export async function main(key, io, { mode = 'shapes', now = Date.now() } = {}) {
     console.log('Garmin probe: prints field names and types only, never your values.\n');
     let release = () => {};
     try {
         if (key === undefined) ({ key, release } = await askHidden('Garmin Personal API key (typing is hidden): ', io));
         if (!key) throw failure('NoKey');
-        await probe(key);
+        await probe(key, mode, londonToday(now));
     } finally {
         release();
     }
 }
 
-async function probe(key) {
+async function probe(key, mode, today) {
     const token = reportToken(await call(TOKEN_PATH, { Authorization: `ApiKey ${key}` }, 'POST'));
     if (!token) return;
     const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
-    const week = [daysAgo(7), daysAgo(1)];
+    if (mode === 'checks') await checks(headers, today);
+    else await shapes(headers, today);
+    console.log('\nDone. Nothing above contains your values. Copy from the "Garmin probe" line down.');
+}
+
+async function shapes(headers, today) {
+    const yesterday = addDays(today, -1);
+    const week = [addDays(today, -6), today];
 
     const activities = await call('/activitylist-service/activities/search/activities?start=0&limit=10', headers);
     report('Recent activities (10)', activities);
@@ -460,7 +513,7 @@ async function probe(key) {
         : null;
     // Both are checked before they go into a URL: a plain date, and an ID made of digits only.
     const start = typeof picked?.startTimeLocal === 'string' ? picked.startTimeLocal.slice(0, 10) : '';
-    const pickedDate = DATE.test(start) ? start : daysAgo(1);
+    const pickedDate = DATE.test(start) ? start : yesterday;
     const pickedId = /^\d{1,20}$/.test(String(picked?.activityId ?? '')) ? String(picked.activityId) : null;
     if (pickedId) {
         const kind = picked.activityType?.typeKey === 'strength_training' ? 'strength activity' : 'activity';
@@ -468,15 +521,61 @@ async function probe(key) {
         report('One activity in detail', await call(`/activity-service/activity/${pickedId}`, headers));
     }
     report('Heart rate through that day', await call(`/wellness-service/wellness/dailyHeartRate?date=${pickedDate}`, headers));
-    report('Daily summary, one day', await call(`/usersummary-service/usersummary/daily?calendarDate=${daysAgo(1)}`, headers));
+    report('Daily summary, one day', await call(`/usersummary-service/usersummary/daily?calendarDate=${yesterday}`, headers));
     report('Daily summaries, one week', await call(`/usersummary-service/v2/dailysummaries?startDate=${week[0]}&endDate=${week[1]}`, headers));
     report('Sleep, one week', await call(`/sleep-service/sleep/dailySleepSummariesByDate?startDate=${week[0]}&endDate=${week[1]}`, headers));
     report('HRV, one week', await call(`/hrv-service/hrv/daily/${week[0]}/${week[1]}`, headers));
     report('Body Battery, one week', await call(`/wellness-service/wellness/bodyBattery/reports/daily?startDate=${week[0]}&endDate=${week[1]}`, headers));
     report('VO2 max, one week', await call(`/metrics-service/metrics/maxmet/daily/${week[0]}/${week[1]}`, headers));
-    report('Weight, 30 days', await call(`/weight-service/weight/range/${daysAgo(30)}/${week[1]}`, headers));
+    report('Weight, 30 days', await call(`/weight-service/weight/range/${addDays(today, -29)}/${today}`, headers));
+}
 
-    console.log('\nDone. Nothing above contains your values. Copy from the "Garmin probe" line down.');
+// Yes/no answers the Phase 3 design needs, plus the shape of the weight reply. Every date is
+// worked out here from today's London date; nothing from a reply goes into a URL.
+async function checks(headers, today) {
+    const tomorrow = addDays(today, 1);
+    const weekAgo = addDays(today, -7);
+    const parsed = result => (result.status === 200 ? parse(result.text) : undefined);
+
+    const weight = await call(`/weight-service/weight/range/${addDays(today, -29)}/${today}`, headers);
+    report('Weight, 30 days up to today', weight);
+    // Only the list of days counts. Garmin also names the weigh-ins just before and after the
+    // range (previousDateWeight, nextDateWeight), and those are outside it by definition.
+    const body = parsed(weight);
+    const days = body && typeof body === 'object' ? body.dailyWeightSummaries : undefined;
+    const answered = answer => (body === undefined ? 'not answered' : answer);
+    const unit = { grams: 'yes', kg: 'no, it looks like kg', none: 'no weigh-ins found', unclear: 'unclear' }[weightUnit(days)];
+    console.log(`   weight is in grams: ${answered(unit)}`);
+    console.log(`   today's weigh-in is in the range: ${answered(yes(mentionsDate(days, today)))}`);
+    console.log(`   today's weigh-in is only just after the range: ${answered(yes(mentionsDate(body?.nextDateWeight, today)))}`);
+
+    console.log('\n== Yes/no checks');
+    const check = async (label, path, answer) => {
+        const result = await call(path, headers);
+        console.log(`   ${label}: reply ${result.status}${answer ? `, ${answer(result)}` : ''}`);
+    };
+    const olderNights = result => `includes nights older than a week: ${yes(hasDateBefore(parsed(result), weekAgo))}`;
+    const accepted = result => `accepted: ${yes(result.status === 200 || result.status === 204)}`;
+    const sleep = (from, to) => `/sleep-service/sleep/dailySleepSummariesByDate?startDate=${from}&endDate=${to}`;
+    const hrv = (from, to) => `/hrv-service/hrv/daily/${from}/${to}`;
+    const weights = (from, to) => `/weight-service/weight/range/${from}/${to}`;
+
+    await check('Sleep over 14 days', sleep(addDays(today, -13), today), olderNights);
+    await check('Sleep over 28 days', sleep(addDays(today, -27), today), olderNights);
+    await check('HRV over 14 days', hrv(addDays(today, -13), today), olderNights);
+    await check('HRV over 28 days', hrv(addDays(today, -27), today), olderNights);
+    await check('Activity list with 20 per page', '/activitylist-service/activities/search/activities?start=0&limit=20',
+        result => { const list = parsed(result); return `more than 10 returned: ${yes(Array.isArray(list) && list.length > 10)}`; });
+    await check('Weight over 90 days', weights(addDays(today, -89), today), accepted);
+    await check('Weight ending tomorrow', weights(addDays(today, -6), tomorrow), accepted);
+    await check('Sleep ending tomorrow', sleep(addDays(today, -6), tomorrow), accepted);
+    await check('HRV ending tomorrow', hrv(addDays(today, -6), tomorrow), accepted);
+    // Dates long before any data, to learn how each endpoint says "nothing here".
+    await check('Sleep, a range with no data', sleep('2010-01-01', '2010-01-07'));
+    await check('HRV, a range with no data', hrv('2010-01-01', '2010-01-07'));
+    await check('Weight, a range with no data', weights('2010-01-01', '2010-01-07'));
+    await check('Daily summary, a day with no data', '/usersummary-service/usersummary/daily?calendarDate=2010-01-04');
+    await check('Heart rate, a day with no data', '/wellness-service/wellness/dailyHeartRate?date=2010-01-04');
 }
 
 // Only the kind of failure is shown: an error message could quote a reply, the key or the token.
@@ -496,7 +595,7 @@ export function failureMessage(error) {
 }
 
 if (import.meta.main) {
-    main().catch(error => {
+    main(undefined, undefined, { mode: process.argv.includes('--checks') ? 'checks' : 'shapes' }).catch(error => {
         console.error(`\n${failureMessage(error)}`);
         process.exit(1);
     });
