@@ -108,6 +108,9 @@ export async function startWorker(secrets = SECRETS) {
             server.clearLogs();
             await DB.batch([
                 'DELETE FROM workouts', 'DELETE FROM exercise_templates', 'DELETE FROM sync_state', 'DELETE FROM unreadable_workouts',
+                // Garmin (migration 0002). Deleting activities also removes their curves and pairings.
+                'DELETE FROM activities', 'DELETE FROM daily_summary', 'DELETE FROM sleep_nights', 'DELETE FROM hrv_nights',
+                'DELETE FROM weights', 'DELETE FROM garmin_days',
                 'UPDATE sync_lock SET locked_until = 0, started_at = 0, owner = NULL, rerun = 0',
             ].map(sql => DB.prepare(sql)));
         },
