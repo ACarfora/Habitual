@@ -105,15 +105,17 @@ const MAX_TEMPLATE_FAILURES = 3;
 
 const ago = ms => new Date(Date.now() - ms).toISOString();
 
-// What every step of a run needs. `deadline` is when to stop starting new work.
-function startRun(db, key, deadline) {
-    return { db, key, deadline, hasTime: () => Date.now() < deadline };
+// What every step of a run needs. `deadline` is when to stop starting new work. `counter`
+// counts calls to Hevy, so a refresh can tell an ordinary pass from a catch-up.
+function startRun(db, key, deadline, counter = { calls: 0 }) {
+    return { db, key, deadline, counter, hasTime: () => Date.now() < deadline };
 }
 
 // Returns parsed JSON, or null for a 404 when `missingIsFine`.
 // Failures become a fixed code: Hevy's own text never travels further.
 async function request(run, path, missingIsFine = false) {
     const timeLeft = run.deadline + GRACE_MS - Date.now();
+    run.counter.calls += 1;
     let response;
     try {
         response = await fetch(API + path, {
@@ -275,8 +277,8 @@ async function readTemplates(run) {
     }
 }
 
-export async function syncHevy(db, key, deadline) {
-    const run = startRun(db, key, deadline);
+export async function syncHevy(db, key, deadline, counter) {
+    const run = startRun(db, key, deadline, counter);
     const state = await readState(db, 'hevy');
     if (!state.cursor) {
         state.cursor = ago(OVERLAP_MS);

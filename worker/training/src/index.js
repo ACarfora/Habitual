@@ -5,7 +5,7 @@
 import { checkToken, tooManyFailures } from './auth.js';
 import { RequestError } from './errors.js';
 import { getSession, getSessions, getStatus, getTrends } from './read.js';
-import { runSync } from './sync.js';
+import { GARMIN_CRON, runSync } from './sync.js';
 
 const ALLOWED_ORIGIN = 'https://habitual.themantraproject.com';
 
@@ -104,9 +104,10 @@ export default {
         }
     },
 
+    // Two schedules: Hevy's, and Garmin's, which first checks whether anything is due.
     async scheduled(event, env) {
         try {
-            await runSync(env, 'schedule');
+            await runSync(env, event.cron === GARMIN_CRON ? 'garmin' : 'schedule');
         } catch {
             // Reached only if the database itself fails, so there is nowhere to record it.
         }

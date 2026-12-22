@@ -1,21 +1,51 @@
-// Every run (schedule, webhook, refresh button) starts here, and only one runs at a time.
+// Every run (Hevy schedule, Garmin schedule, webhook, refresh button) starts here, and only one
+// runs at a time.
 
-import { writeState } from './db.js';
+import { todayLondon } from './dates.js';
+import { readState, writeState } from './db.js';
 import { SourceError } from './errors.js';
+import { garminGate, garminSession } from './garmin-sync.js';
 import { syncHevy, syncHevyNewest } from './hevy.js';
 
-const LOCK_MS = 3 * 60_000;
+// The Garmin schedule, 90 minutes after Hevy's so the two never race for the lock. Must match
+// wrangler.toml; a test checks that it does.
+export const GARMIN_CRON = '37 1,4,7,10,13,16,19,22 * * *';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const LOCK_MS = 3 * MINUTE;
 // For the refresh button only. A webhook always runs, or a workout finished just after a
 // scheduled run would wait up to three hours.
-const MANUAL_GAP_MS = 60_000;
+const MANUAL_GAP_MS = MINUTE;
 // Cloudflare stops work 30 seconds after a webhook has been answered.
-const TIME_LIMIT_MS = { schedule: 2 * 60_000, manual: 25_000, webhook: 20_000 };
+const TIME_LIMIT_MS = { schedule: 2 * MINUTE, garmin: 2 * MINUTE, manual: 45_000, webhook: 20_000 };
+// Refresh: Hevy stops starting work at 25 s and Garmin at 35 s, leaving time for a second look.
+const MANUAL_HEVY_MS = 25_000;
+const MANUAL_GARMIN_MS = 35_000;
+// A Garmin cron run stops starting calls this long before its deadline, so a webhook that
+// arrived meanwhile still gets its Hevy read.
+const GARMIN_RESERVE_MS = 20_000;
+// Refresh runs Garmin at most this often, and only after an ordinary Hevy pass.
+const MANUAL_GARMIN_GAP_MS = 10 * MINUTE;
+const MANUAL_GARMIN_PER_DAY = 24;
+const ORDINARY_HEVY_CALLS = 6;
+// How long Garmin is left alone after each kind of failure.
+const COOLDOWN_MS = {
+    garmin_rate_limited: HOUR,
+    garmin_access_denied: 4 * HOUR,
+    garmin_key_rejected: 12 * HOUR,
+    garmin_key_missing: 12 * HOUR,
+};
+// Refresh waits these out, but tries a key again at once, so a renewed key works straight away.
+const REFRESH_RESPECTS = ['garmin_rate_limited', 'garmin_access_denied'];
 
-// Takes the lock in one conditional UPDATE, so two runs cannot both succeed.
+// Takes the lock in one conditional UPDATE, so two runs cannot both succeed. `owed` is true when
+// a webhook asked for a second look during a run that ended without giving it (one Cloudflare
+// cut off, for instance): a Garmin run then reads Hevy's newest page as well.
 async function takeLock(db, owner, trigger) {
     const now = Date.now();
     const latestStart = trigger === 'manual' ? now - MANUAL_GAP_MS : now;
-    const statements = [];
+    const statements = [db.prepare('SELECT rerun, locked_until FROM sync_lock WHERE id = 1')];
     // Left set if a run is already going, which tells that run to look once more.
     if (trigger === 'webhook') statements.push(db.prepare('UPDATE sync_lock SET rerun = 1 WHERE id = 1'));
     statements.push(db.prepare(`
@@ -23,7 +53,14 @@ async function takeLock(db, owner, trigger) {
         WHERE id = 1 AND locked_until <= ? AND started_at <= ?
     `).bind(now + LOCK_MS, now, owner, now, latestStart));
     const results = await db.batch(statements);
-    return results.at(-1).meta.changes === 1;
+    const before = results[0].results[0];
+    return { taken: results.at(-1).meta.changes === 1, owed: before?.rerun === 1 && before.locked_until <= now };
+}
+
+// Clears a webhook's request without freeing the lock. Returns true if there was one.
+async function takeRerun(db, owner) {
+    const result = await db.prepare('UPDATE sync_lock SET rerun = 0 WHERE id = 1 AND owner = ? AND rerun = 1').bind(owner).run();
+    return result.meta.changes === 1;
 }
 
 // Frees the lock unless a webhook arrived meanwhile. Returns true if one did.
@@ -39,36 +76,98 @@ async function freeLock(db, owner) {
     await db.prepare('UPDATE sync_lock SET locked_until = 0, owner = NULL WHERE id = 1 AND owner = ?').bind(owner).run();
 }
 
-// Runs one source and records how it went. Only fixed codes are stored. Returns true if it
-// worked. `isExtra` is a second look after a failure: it must not make that failure look fixed.
-async function collect(db, source, key, work, isExtra = false) {
+// Runs one source and records how it went. Only fixed codes are stored. Returns the error code,
+// or null if it worked. `isExtra` is a second look after a failure: it must not make that
+// failure look fixed. `report` is written with the result; `start` with the first write.
+async function collect(db, source, key, work, { isExtra = false, report = {}, start = {} } = {}) {
     // Written first: if Cloudflare cuts a run off, an attempt with no result is the only trace.
-    await writeState(db, source, { last_attempt: new Date().toISOString() }).run();
-    const result = {};
+    await writeState(db, source, { ...start, last_attempt: new Date().toISOString() }).run();
+    let code = null;
     try {
         if (!key) throw new SourceError(`${source}_key_missing`);
         await work();
-        if (!isExtra) Object.assign(result, { last_success: new Date().toISOString(), last_error: null });
     } catch (error) {
-        result.last_error = error instanceof SourceError ? error.code : 'sync_failed';
+        code = error instanceof SourceError ? error.code : 'sync_failed';
     }
+    const result = { ...report };
+    if (code) result.last_error = code;
+    else if (!isExtra) Object.assign(result, { last_success: new Date().toISOString(), last_error: null });
     if (Object.keys(result).length) await writeState(db, source, result).run();
-    return !result.last_error;
+    return code;
 }
 
-// Returns false if another run is going, or a refresh was asked for too soon.
+// The recent unit (and, on the schedule, the history unit) in one Garmin session, then one write
+// with the run's counts and any pause its failure calls for.
+async function runGarmin(db, key, mode, stopAt, due, start = {}) {
+    const session = garminSession(db, key, mode, stopAt);
+    let stopped = null;
+    // Without a key the recent unit is always "run", so the missing key is recorded and paused.
+    if (due.recent || !key) {
+        stopped = await collect(db, 'garmin', key, () => session.recent(), { report: session.report, start });
+    }
+    if (due.history && key && !stopped) {
+        stopped = await collect(db, 'garmin_history', key, () => session.history(), { report: session.historyReport });
+    }
+    const after = session.counts();
+    if (COOLDOWN_MS[stopped]) {
+        Object.assign(after, { cooldown_until: new Date(Date.now() + COOLDOWN_MS[stopped]).toISOString(), cooldown_reason: stopped });
+    } else if (session.tokenOk) {
+        Object.assign(after, { cooldown_until: null, cooldown_reason: null });
+    }
+    await writeState(db, 'garmin', after).run();
+}
+
+// Whether refresh may run its Garmin unit now. Returns the counters to record with the
+// attempt, or null.
+async function refreshGarmin(db, hevyCalls, now) {
+    if (hevyCalls > ORDINARY_HEVY_CALLS) return null; // Hevy was catching up: leave Garmin to the schedule
+    const state = await readState(db, 'garmin');
+    if (REFRESH_RESPECTS.includes(state.cooldown_reason) && Date.parse(state.cooldown_until) > now) return null;
+    if (state.last_manual && now - Date.parse(state.last_manual) < MANUAL_GARMIN_GAP_MS) return null;
+    const day = todayLondon(now);
+    const count = state.manual_day === day ? Number(state.manual_count) : 0;
+    if (count >= MANUAL_GARMIN_PER_DAY) return null;
+    return { last_manual: new Date(now).toISOString(), manual_day: day, manual_count: count + 1 };
+}
+
+// Returns false if nothing ran: another run is going, a refresh came too soon, or the Garmin
+// schedule found nothing due.
 export async function runSync(env, trigger) {
     const db = env.DB;
-    const key = (env.HEVY_API_KEY || '').trim();
+    const hevyKey = (env.HEVY_API_KEY || '').trim();
+    const garminKey = (env.GARMIN_API_KEY || '').trim();
     const owner = crypto.randomUUID();
-    const deadline = Date.now() + TIME_LIMIT_MS[trigger];
+    const started = Date.now();
+    const deadline = started + TIME_LIMIT_MS[trigger];
 
-    if (!await takeLock(db, owner, trigger)) return false;
+    // One query and no outbound call when nothing is due, which is most slots.
+    const due = trigger === 'garmin' ? await garminGate(db, started) : null;
+    if (due && !due.recent && !due.history) return false;
+
+    const lock = await takeLock(db, owner, trigger);
+    if (!lock.taken) return false;
+    const hevyNewest = isExtra => collect(db, 'hevy', hevyKey, () => syncHevyNewest(db, hevyKey, deadline), { isExtra });
     try {
-        const worked = await collect(db, 'hevy', key, () => syncHevy(db, key, deadline));
-        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) {
-            await collect(db, 'hevy', key, () => syncHevyNewest(db, key, deadline), !worked);
+        if (trigger === 'garmin') {
+            await runGarmin(db, garminKey, 'cron', deadline - GARMIN_RESERVE_MS, due);
+            // A webhook owed from a cut-off run, or one that arrived meanwhile, gets Hevy's newest
+            // page, read while the lock is still held. A newest-page read is not a full pass, so
+            // it never counts as Hevy succeeding.
+            const asked = lock.owed ? (await takeRerun(db, owner), true) : await freeLockUnlessAsked(db, owner);
+            if (asked && Date.now() < deadline) await hevyNewest(true);
+            return true;
         }
+
+        const counter = { calls: 0 };
+        const hevyDeadline = trigger === 'manual' ? started + MANUAL_HEVY_MS : deadline;
+        const hevyError = await collect(db, 'hevy', hevyKey, () => syncHevy(db, hevyKey, hevyDeadline, counter));
+        if (trigger === 'manual') {
+            if (await takeRerun(db, owner) && Date.now() < deadline) await hevyNewest(Boolean(hevyError));
+            const garminStop = started + MANUAL_GARMIN_MS;
+            const start = Date.now() < garminStop && await refreshGarmin(db, counter.calls, Date.now());
+            if (start) await runGarmin(db, garminKey, 'manual', garminStop, { recent: true, history: false }, start);
+        }
+        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) await hevyNewest(Boolean(hevyError));
     } finally {
         await freeLock(db, owner);
     }

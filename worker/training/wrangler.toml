@@ -6,11 +6,13 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 preview_urls = false
 
-# Every 3 hours at 7 minutes past (00:07, 03:07 ... UTC). New workouts arrive by webhook within
-# seconds, so this only catches edits, deletions and anything missed. Fewer runs keeps us inside
-# the free plan in practice. Hevy asks clients to avoid the hour itself.
+# Hevy: every 3 hours at 7 minutes past (00:07, 03:07 ... UTC). New workouts arrive by webhook
+# within seconds, so this only catches edits, deletions and anything missed. Fewer runs keeps us
+# inside the free plan in practice. Hevy asks clients to avoid the hour itself.
+# Garmin: 90 minutes later (01:37, 04:37 ... UTC). Each slot first checks in one query whether
+# anything is due, and most end there. Must match GARMIN_CRON in src/sync.js.
 [triggers]
-crons = ["7 */3 * * *"]
+crons = ["7 */3 * * *", "37 1,4,7,10,13,16,19,22 * * *"]
 
 # Logs could capture health data, so none are kept.
 [observability]
@@ -30,5 +32,6 @@ simple = { limit = 10, period = 60 }
 
 # Secrets are never written here. Set each with `npx wrangler secret put <NAME>`:
 #   HEVY_API_KEY          server only; can also write to Hevy
+#   GARMIN_API_KEY        server only; expires within a year
 #   HEVY_WEBHOOK_SECRET   sent by Hevy with each webhook
 #   TRAINING_READ_TOKEN   the only one that reaches a browser

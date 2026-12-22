@@ -138,7 +138,9 @@ export async function request(token, path, { deadline, emptyOk = false, maxBytes
     try {
         return { data: JSON.parse(body.text), bytes: body.bytes };
     } catch {
-        throw badReply(); // the parser's message quotes the reply, so it is dropped
+        const error = badReply(); // the parser's message quotes the reply, so it is dropped
+        error.bytes = body.bytes; // parsing it cost CPU all the same
+        throw error;
     }
 }
 
@@ -318,6 +320,9 @@ export function cutHeartRate(raw, activities) {
     if (!isObject(raw)) throw badReply();
     const spanStart = Date.parse(gmtToIso(raw.startTimestampGMT) ?? '') || null;
     const spanEnd = Date.parse(gmtToIso(raw.endTimestampGMT) ?? '') || null;
+    // A day long ago comes back as {}. Any other reply without the key is a shape we do not
+    // know, and reading it as "no data" would save empty curves as final.
+    if (!('heartRateValues' in raw) && Object.keys(raw).length) throw badReply();
     const values = raw.heartRateValues;
     const byActivity = new Map();
     if (values == null || (Array.isArray(values) && values.length === 0)) {

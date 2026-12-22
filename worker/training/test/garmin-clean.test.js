@@ -290,6 +290,9 @@ test('a day with no heart-rate values is no data, and a reply without the column
         assert.equal(out.byActivity.size, 0);
     }
     assert.equal(cutHeartRate({}, [session(1, 18, 60)]).hasData, false, 'the empty reply for a day long ago');
+    const { heartRateValues, ...renamed } = hrDay();
+    assert.equal(codeOf(() => cutHeartRate({ ...renamed, heartRateValuesRenamed: heartRateValues }, [session(1, 18, 60)])).code, 'garmin_bad_response',
+        'a reply without the values key, other than {}, is a shape not known');
     assert.equal(codeOf(() => cutHeartRate({ ...hrDay(), heartRateValueDescriptors: [{ key: 'SECRET', index: 0 }] }, [session(1, 18, 60)])).code, 'garmin_bad_response');
     assert.equal(codeOf(() => cutHeartRate('SECRET', [session(1, 18, 60)])).code, 'garmin_bad_response');
 });
