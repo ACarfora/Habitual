@@ -97,6 +97,16 @@ describe('collecting from Garmin', () => {
         assert.equal(await state('last_attempt'), attempt);
     });
 
+    test('a key set after a slot found none is used at the next slot, not 12 hours later', async () => {
+        typicalDay();
+        await w.DB.prepare(`INSERT INTO sync_state VALUES ('garmin', 'cooldown_until', ?), ('garmin', 'cooldown_reason', 'garmin_key_missing'),
+            ('garmin', 'last_error', 'garmin_key_missing')`).bind(new Date(Date.now() + 11 * 3_600_000).toISOString()).run();
+        await w.garminCron();
+        assert.ok(w.garmin.calls.length > 0, 'the slot ran');
+        assert.equal(await state('cooldown_reason'), null);
+        assert.equal(await state('last_error'), null);
+    });
+
     test('Hevy runs never call Garmin', async () => {
         typicalDay();
         await w.cron();
@@ -700,5 +710,121 @@ describe('without a Garmin key', () => {
         } finally {
             await v.close();
         }
+    });
+});
+
+// Invented data only.
+describe('curves that change or arrive late', () => {
+    let w;
+    before(async () => { w = await startWorker(); });
+    beforeEach(() => w.clear());
+    after(() => w.close());
+
+    const state = async (key, source = 'garmin') => (await w.rows('SELECT value FROM sync_state WHERE source = ? AND key = ?', source, key))[0]?.value ?? null;
+    const makeDue = () => w.DB.prepare("DELETE FROM sync_state WHERE source = 'garmin' AND key IN ('last_success', 'cooldown_until', 'cooldown_reason')").run();
+
+    test('an activity trimmed in Garmin gets its curve cut again to its new length', async () => {
+        const start = Date.now() - 6 * HOUR;
+        w.garmin.activities = [activity({ id: 101, start, minutes: 90 })];
+        w.garmin.hr = beats(start - 10 * MINUTE, start + 100 * MINUTE);
+        await w.garminCron();
+        const [first] = await w.rows('SELECT samples, complete FROM activity_hr WHERE activity_id = 101');
+        assert.equal(first.complete, 1);
+        assert.ok(JSON.parse(first.samples).at(-1)[0] > 85 * 60);
+
+        // The owner trims the forgotten last 30 minutes in Garmin Connect.
+        w.garmin.activities = [activity({ id: 101, start, minutes: 60 })];
+        await makeDue();
+        await w.garminCron();
+        const [a] = await w.rows('SELECT elapsed_s, end_time FROM activities WHERE id = 101');
+        assert.equal(a.elapsed_s, 3600, 'the trim reached D1');
+        const [curve] = await w.rows('SELECT samples, sample_count FROM activity_hr WHERE activity_id = 101');
+        const last = JSON.parse(curve.samples).at(-1)[0];
+        assert.ok(last <= 3600, `curve still runs to ${last} s for a 3600 s activity (${curve.sample_count} samples)`);
+    });
+
+    test('an activity whose start is trimmed gets offsets measured from the new start', async () => {
+        const start = Date.now() - 6 * HOUR;
+        w.garmin.activities = [activity({ id: 102, start, minutes: 70 })];
+        w.garmin.hr = beats(start, start + 70 * MINUTE).map(([ms], i) => [ms, 80 + i]);
+        await w.garminCron();
+        // Trim the first 10 minutes: start moves 10 min later, elapsed shrinks.
+        w.garmin.activities = [activity({ id: 102, start: start + 10 * MINUTE, minutes: 60 })];
+        await makeDue();
+        await w.garminCron();
+        const [curve] = await w.rows('SELECT samples FROM activity_hr WHERE activity_id = 102');
+        const samples = JSON.parse(curve.samples);
+        // The sample at the new start (old offset 600 s, bpm 85) should now be at offset 0.
+        assert.deepEqual(samples[0], [0, 85], `first sample is ${JSON.stringify(samples[0])}`);
+    });
+
+    test('an activity that syncs more than 14 days late still gets its curve once history is loaded', async () => {
+        const days = 40;
+        const firstMs = londonMidnight(shiftDate(today(), -days)) + 18 * HOUR;
+        await w.DB.batch([
+            w.DB.prepare("INSERT INTO sync_state VALUES ('hevy', 'imported', 'yes')"),
+            w.DB.prepare(`INSERT INTO workouts (id, title, start_time, end_time, local_date, updated_at) VALUES ('w1', 'Push', ?, ?, ?, ?)`)
+                .bind(new Date(firstMs).toISOString(), new Date(firstMs + HOUR).toISOString(), londonDate(firstMs), new Date(firstMs).toISOString()),
+        ]);
+        for (let d = 0; d <= days; d++) {
+            const date = shiftDate(today(), -d);
+            w.garmin.sleep.push(night(date));
+            w.garmin.hrv.push(hrvNight(date));
+            w.garmin.summaries[date] = summary(date);
+        }
+        let runs = 0;
+        while ((await state('history_done')) !== 'yes' && runs < 40) {
+            await makeDue();
+            await w.garminCron();
+            runs += 1;
+        }
+        assert.equal(await state('history_done'), 'yes');
+
+        // The watch had not synced for three weeks (a trip): a strength session from 20 days ago arrives now.
+        const lateStart = londonMidnight(shiftDate(today(), -20)) + 18 * HOUR;
+        w.garmin.activities = [activity({ id: 777, start: lateStart })];
+        w.garmin.hr = beats(lateStart - 10 * MINUTE, lateStart + 70 * MINUTE);
+        for (let i = 0; i < 4; i++) {
+            await makeDue();
+            await w.garminCron();
+        }
+        assert.equal((await w.rows('SELECT COUNT(*) AS n FROM activities WHERE id = 777'))[0].n, 1, 'the activity was saved');
+        const status = await (await w.get('/status')).json();
+        const curves = await w.rows('SELECT sample_count FROM activity_hr WHERE activity_id = 777');
+        assert.equal(curves.length, 1, `no curve after 4 runs; /status hr_pending = ${status.garmin.hr_pending}, history_complete = ${status.garmin.history_complete}`);
+    });
+});
+
+describe('activities arriving while history loads', () => {
+    let w;
+    before(async () => { w = await startWorker(); });
+    beforeEach(() => w.clear());
+    after(() => w.close());
+
+    test('20 new activities mid-load shift the pages; the load skips ahead instead of giving up', async () => {
+        const now = Date.now();
+        w.hevy.workouts = [workout({ id: 'first', start: new Date(now - 200 * DAY).toISOString() })];
+        await w.cron(); // the Hevy import: history_start is 200 days ago
+        w.garmin.activities = Array.from({ length: 190 }, (_, i) => activity({ id: 5000 + i, start: now - (i + 3) * DAY, type: 'walking', avgHr: null }));
+        await w.garminCron(); // stores history_start
+        await w.garminCron(); // the first history unit
+        // A watch that had not synced for a while uploads 20 new activities at the top of the list.
+        for (let i = 0; i < 20; i++) w.garmin.activities.push(activity({ id: 9000 + i, start: now - 2 * DAY + i * HOUR, type: 'walking', avgHr: null }));
+        for (let run = 0; run < 8; run++) await w.garminCron();
+        assert.equal((await w.rows('SELECT COUNT(*) AS n FROM activities'))[0].n, 210, 'every activity since history_start is loaded');
+        const history = (await w.rows("SELECT value FROM sync_state WHERE source = 'garmin_history' AND key = 'last_error'"))[0]?.value ?? null;
+        assert.equal(history, null);
+    });
+
+    test('a list that ignores the page offset is still given up, not read forever', async () => {
+        const now = Date.now();
+        w.hevy.workouts = [workout({ id: 'first', start: new Date(now - 200 * DAY).toISOString() })];
+        await w.cron();
+        w.garmin.activities = Array.from({ length: 60 }, (_, i) => activity({ id: 5000 + i, start: now - (i + 3) * DAY, type: 'walking', avgHr: null }));
+        w.garmin.ignoreStart = true; // the same newest page whatever was asked
+        await w.garminCron();
+        for (let run = 0; run < 12; run++) await w.garminCron();
+        const done = (await w.rows("SELECT value FROM sync_state WHERE source = 'garmin' AND key = 'act_done'"))[0]?.value;
+        assert.equal(done, 'yes');
     });
 });

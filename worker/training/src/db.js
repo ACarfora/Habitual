@@ -306,8 +306,15 @@ export function saveActivities(db, rows) {
                 UNION ALL SELECT os, coalesce(oe, os) FROM changed WHERE os IS NOT NULL)
             ${WIDEN}
         `).bind(json),
+        // A moved or trimmed activity loses its link and its curve, which was cut to the old
+        // times: the heart-rate queue then reads it again.
         db.prepare(`
             DELETE FROM session_links WHERE activity_id IN (
+                SELECT a.id FROM json_each(?) i JOIN activities a ON a.id = i.value ->> 'id'
+                WHERE a.start_time IS NOT i.value ->> 'start_time' OR a.end_time IS NOT i.value ->> 'end_time')
+        `).bind(json),
+        db.prepare(`
+            DELETE FROM activity_hr WHERE activity_id IN (
                 SELECT a.id FROM json_each(?) i JOIN activities a ON a.id = i.value ->> 'id'
                 WHERE a.start_time IS NOT i.value ->> 'start_time' OR a.end_time IS NOT i.value ->> 'end_time')
         `).bind(json),

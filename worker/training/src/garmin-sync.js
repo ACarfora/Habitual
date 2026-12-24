@@ -45,9 +45,12 @@ const NOT_ITS_FAULT = new Set(['garmin_rate_limited', 'garmin_access_denied']);
 
 const londonHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', hourCycle: 'h23' });
 
-// Which units a Garmin cron slot should run. Pure, for testing.
-export function garminDue({ state, waitingEnd, sleptToday }, now) {
-    if (state.cooldown_until && Date.parse(state.cooldown_until) > now) return { recent: false, history: false };
+// Which units a Garmin cron slot should run. Pure, for testing. A pause because no key was
+// set ends as soon as one is (`hasKey`); every other pause runs its course.
+export function garminDue({ state, waitingEnd, sleptToday, hasKey = false }, now) {
+    const paused = state.cooldown_until && Date.parse(state.cooldown_until) > now
+        && !(hasKey && state.cooldown_reason === 'garmin_key_missing');
+    if (paused) return { recent: false, history: false };
     const lastSuccess = state.last_success ? Date.parse(state.last_success) : 0;
     const hour = Number(londonHour.format(new Date(now)));
     const recent = now - lastSuccess > 11 * HOUR                                          // (a) twice a day
@@ -59,12 +62,13 @@ export function garminDue({ state, waitingEnd, sleptToday }, now) {
 }
 
 // One query, no outbound call.
-export async function garminGate(db, now = Date.now()) {
+export async function garminGate(db, now = Date.now(), hasKey = false) {
     const [state, waiting, slept] = await db.batch(gateReads(db, now, todayLondon(now)));
     return garminDue({
         state: Object.fromEntries(state.results.map(row => [row.key, row.value])),
         waitingEnd: waiting.results[0]?.end_time ?? null,
         sleptToday: slept.results.length > 0,
+        hasKey,
     }, now);
 }
 
@@ -377,8 +381,15 @@ async function recentUnit(run, token, state, todo, manual) {
         return finishRecent(run, {}, manual);
     }
     await pairEarly(run);
-    const [queue] = await flush(run, [heartRateQueue(run.db, state.history_start ? later(state.history_start, addDays(today, -RECENT_DAYS + 1)) : addDays(today, -RECENT_DAYS + 1), last, false)]);
-    await readHeartRates(run, token, queue.results, manual ? 2 : 3);
+    // The window's curves first. Once the history load is done, curves never fetched from before
+    // the window come next: an activity that synced weeks late, or an old one newly paired.
+    const recentFrom = state.history_start ? later(state.history_start, addDays(today, -RECENT_DAYS + 1)) : addDays(today, -RECENT_DAYS + 1);
+    const older = state.history_start && state.history_done === 'yes';
+    const [queue, late] = await flush(run, [
+        heartRateQueue(run.db, recentFrom, last, false),
+        ...(older ? [heartRateQueue(run.db, state.history_start, addDays(recentFrom, -1), true)] : []),
+    ]);
+    await readHeartRates(run, token, [...queue.results, ...(late?.results ?? [])], manual ? 2 : 3);
     if (manual) return finishRecent(run, {}, manual);
 
     // More pages while the newest page was all recent or held activities not seen before.
@@ -448,6 +459,9 @@ function finishRecent(run, progress, manual) {
 }
 
 // Activities by offset, newest first, until history_start (design 2.5).
+// Pages in a row that were not older than the last before the list counts as stuck.
+const MAX_DRIFT = 10;
+
 async function historyActivities(run, token, state, start) {
     const firstDay = Date.parse(`${start}T00:00:00Z`) - DAY;
     for (let n = 0; n < 3 && state.act_done !== 'yes'; n++) {
@@ -481,13 +495,17 @@ async function historyActivities(run, token, state, start) {
         const older = page.oldest !== null && page.oldest < previous;
         let progress;
         if (page.count === 0 || (page.oldest !== null && page.oldest < firstDay) || (page.count < HISTORY_PAGE && !older)) {
-            progress = { act_done: 'yes', act_tries: null };
+            progress = { act_done: 'yes', act_tries: null, act_drift: null };
         } else if (!older) {
-            throw new SourceError('garmin_history_stuck'); // a full page that is not older: `start` was ignored
+            // A full page that is not older: new activities arrived above the offset and pushed
+            // read ones down, so skip ahead. Many in a row means `start` is being ignored.
+            const drift = Number(state.act_drift ?? 0) + 1;
+            if (drift > MAX_DRIFT) throw new SourceError('garmin_history_stuck');
+            progress = { act_offset: String(offset + Math.max(1, page.count - OVERLAP)), act_drift: String(drift), act_tries: null };
         } else {
             progress = {
                 act_offset: String(offset + Math.max(1, page.count - OVERLAP)),
-                act_oldest: new Date(page.oldest).toISOString(), act_tries: null,
+                act_oldest: new Date(page.oldest).toISOString(), act_drift: null, act_tries: null,
             };
         }
         run.pending.push(writeState(run.db, 'garmin', progress));

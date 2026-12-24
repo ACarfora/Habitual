@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:tz": "TZ=Pacific/Auckland node --test test/*.test.js && TZ=America/Los_Angeles node --test test/*.test.js",
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
     "probe": "node scripts/garmin-probe.mjs",

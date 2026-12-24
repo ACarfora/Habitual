@@ -25,8 +25,8 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - `/manifest.json` - PWA manifest (name, theme colours, icons)
 - `/worker/sync-worker.js` - Cloudflare Worker source for the sync API. Deployed to Cloudflare separately; pushing to GitHub does not update it
 - `/worker/training/` - `habitual-training` Worker. Deployed with Wrangler; pushing to GitHub does not update it
-  - `src/index.js` routes and replies, `auth.js` token checks, `sync.js` the shared lock and run, `hevy.js` Hevy requests and field filter, `read.js` what the page reads, `db.js` writes, `dates.js`, `errors.js`
-  - `migrations/` D1 schema and views, `test/` tests with invented data only, `wrangler.toml` config
+  - `src/index.js` routes and replies, `auth.js` token checks, `sync.js` the shared lock, the run and its query count, `hevy.js` Hevy requests and field filter, `garmin.js` Garmin requests and field filter, `garmin-sync.js` the Garmin schedule, budget and collection, `pairing.js` matching workouts to Garmin recordings, `read.js` what the page reads, `db.js` writes, `dates.js`, `errors.js`
+  - `migrations/` D1 schema and views, `test/` tests with invented data only, `scripts/garmin-probe.mjs` prints the shape of Garmin's replies (never values), `wrangler.toml` config
 - `/docs/TRAINING.md` - Detailed build plan. **May not exist**: it is an uncommitted local copy, excluded through `.git/info/exclude` (a fresh clone has neither the file nor the exclusion). Read it if it is there; if not, this file holds the decisions
 - `/assets/` - SVG favicons, PNG app icons (light/dark variants), fonts and their licences, design reference files. Never commit HTML here: Pages would serve it on the same origin as the stored tokens
 

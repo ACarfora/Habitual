@@ -61,3 +61,11 @@ test('a cooldown skips the slot whatever else is due', () => {
     assert.deepEqual(due(state, AFTERNOON, { sleptToday: false, waitingEnd: iso(AFTERNOON - 3 * HOUR) }), { recent: false, history: false });
     assert.deepEqual(due({ ...state, cooldown_until: iso(AFTERNOON - 1) }), { recent: true, history: true });
 });
+
+test('a pause for a missing key ends as soon as a key is set; other pauses stay', () => {
+    const missing = { cooldown_until: iso(AFTERNOON + 10 * HOUR), cooldown_reason: 'garmin_key_missing' };
+    assert.deepEqual(due(missing, AFTERNOON, { hasKey: false }), { recent: false, history: false });
+    assert.deepEqual(due(missing, AFTERNOON, { hasKey: true }), { recent: true, history: false });
+    const rejected = { cooldown_until: iso(AFTERNOON + 10 * HOUR), cooldown_reason: 'garmin_key_rejected' };
+    assert.deepEqual(due(rejected, AFTERNOON, { hasKey: true }), { recent: false, history: false });
+});

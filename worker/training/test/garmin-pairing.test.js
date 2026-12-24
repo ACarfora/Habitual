@@ -4,6 +4,7 @@ import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startWorker, workout, activity, night, hrvNight, summary, londonDate, londonMidnight, shiftDate, json, HOOK_SECRET } from './helpers.js';
 import { widenPairing } from '../src/db.js';
+import { rePair } from '../src/pairing.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -429,5 +430,30 @@ describe('pairing workouts with Garmin recordings', () => {
         await makeDue();
         await w.garminCron();
         assert.deepEqual(await links(), ['w1:101']);
+    });
+
+    test('a long backlog still finishes when new saves keep arriving', async () => {
+        const now = Date.now();
+        const workouts = [];
+        const recordings = [];
+        for (let i = 0, t = now - 3 * 365 * DAY; t < now - 2 * DAY; i++, t += 1.5 * DAY) {
+            workouts.push({ id: `w${i}`, start_time: iso(t), end_time: iso(t + HOUR), local_date: iso(t).slice(0, 10) });
+            recordings.push({ id: 1000 + i, start_time: iso(t - MINUTE), end_time: iso(t + HOUR + MINUTE), local_date: iso(t).slice(0, 10) });
+        }
+        await w.DB.batch([
+            w.DB.prepare(`INSERT INTO workouts (id, title, start_time, end_time, local_date, duration_s, updated_at)
+                SELECT value ->> 'id', 'x', value ->> 'start_time', value ->> 'end_time', value ->> 'local_date', 3600, value ->> 'end_time' FROM json_each(?)`).bind(JSON.stringify(workouts)),
+            w.DB.prepare(`INSERT INTO activities (id, start_time, end_time, local_date, avg_hr, fetched_at)
+                SELECT value ->> 'id', value ->> 'start_time', value ->> 'end_time', value ->> 'local_date', 120, 'x' FROM json_each(?)`).bind(JSON.stringify(recordings)),
+            widenPairing(w.DB, { from: recordings[0].start_time, to: recordings.at(-1).end_time }), // what a history load leaves pending
+        ]);
+        // Eight passes, then a new save today, over and over.
+        for (let cycle = 1; cycle <= 6; cycle++) {
+            for (let pass = 0; pass < 8; pass++) await rePair(w.DB);
+            const t = now - cycle * 10 * MINUTE;
+            await w.DB.batch([widenPairing(w.DB, { from: iso(t), to: iso(t + 5 * MINUTE) })]);
+        }
+        const linked = (await w.rows('SELECT COUNT(*) AS n FROM session_links'))[0].n;
+        assert.equal(linked, workouts.length, 'every workout is paired, the oldest included');
     });
 });

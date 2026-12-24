@@ -96,11 +96,12 @@ async function takeLock(db, owner, trigger) {
     return { taken: results.at(-1).meta.changes === 1, owed: before?.rerun === 1 && before.locked_until <= now };
 }
 
-// A second look owed from an earlier run: taken if the queries left cover it, otherwise asked
-// for again, for the next run. Returns true if it is to be taken now.
-async function owedLook(db, owner) {
-    if (db.left() >= SECOND_LOOK_QUERIES + 1) return true;
-    await db.prepare('UPDATE sync_lock SET rerun = 1 WHERE id = 1 AND owner = ?').bind(owner).run();
+// A second look owed from an earlier run (taking the lock cleared its request): taken if there
+// is time and the queries left cover it, otherwise asked for again, for the next run. Returns
+// true if it is to be taken now.
+async function owedLook(db, owner, inTime) {
+    if (inTime && db.left() >= SECOND_LOOK_QUERIES + 1) return true;
+    if (db.left() >= 2) await db.prepare('UPDATE sync_lock SET rerun = 1 WHERE id = 1 AND owner = ?').bind(owner).run();
     return false;
 }
 
@@ -203,7 +204,7 @@ export async function runSync(env, trigger) {
     const deadline = started + TIME_LIMIT_MS[trigger];
 
     // One query and no outbound call when nothing is due, which is most slots.
-    const due = trigger === 'garmin' ? await garminGate(db, started) : null;
+    const due = trigger === 'garmin' ? await garminGate(db, started, Boolean(garminKey)) : null;
     if (due && !due.recent && !due.history) return false;
 
     const lock = await takeLock(db, owner, trigger);
@@ -216,8 +217,11 @@ export async function runSync(env, trigger) {
             // A webhook owed from a cut-off run, or one that arrived meanwhile, gets Hevy's newest
             // page, read while the lock is still held. A newest-page read is not a full pass, so
             // it never counts as Hevy succeeding.
-            const asked = lock.owed ? await owedLook(db, owner) : await freeLockUnlessAsked(db, owner);
-            if (asked && Date.now() < deadline) {
+            // Past the deadline the request is left in place: the lock's last step frees the lock,
+            // and the next run takes the look.
+            const inTime = Date.now() < deadline;
+            const asked = lock.owed ? await owedLook(db, owner, inTime) : inTime && await freeLockUnlessAsked(db, owner);
+            if (asked) {
                 await hevyNewest(true);
                 await pairUp(db);
             }
@@ -229,7 +233,7 @@ export async function runSync(env, trigger) {
         const hevyError = await collect(db, 'hevy', hevyKey, () => syncHevy(db, hevyKey, hevyDeadline, counter));
         if (trigger === 'manual') {
             // A webhook during the Hevy pass: looked at now if that leaves room to pair and free.
-            if (db.left() >= 1 + SECOND_LOOK_QUERIES + 1 && await takeRerun(db, owner) && Date.now() < deadline) {
+            if (Date.now() < deadline && db.left() >= 1 + SECOND_LOOK_QUERIES + 1 && await takeRerun(db, owner)) {
                 await hevyNewest(Boolean(hevyError));
             }
             const garminStop = started + MANUAL_GARMIN_MS;
@@ -238,7 +242,7 @@ export async function runSync(env, trigger) {
             if (start) await runGarmin(db, garminKey, 'manual', garminStop, { recent: true, history: false }, start);
         }
         await pairUp(db);
-        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) {
+        if (Date.now() < deadline && await freeLockUnlessAsked(db, owner)) {
             await hevyNewest(Boolean(hevyError));
             await pairUp(db);
         }

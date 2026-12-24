@@ -3,8 +3,10 @@
 // does not fit a view. Saves widen a pending time range in the same batch as their change
 // (db.js, widenPairing); rePair() then re-pairs that range at the end of a run, in two queries.
 
+import { writeState } from './db.js';
+
 const MIN_OVERLAP_MS = 60_000; // less than a minute together is an accidental start, not a recording
-const CHUNK_DAYS = 120;        // a wider range (the history load) is done newest first over several runs
+const CHUNK_DAYS = 120;        // a wider range (the history load) is done in parts over several runs
 
 const ms = iso => (iso ? Date.parse(iso) : NaN);
 
@@ -65,19 +67,27 @@ export function pairSessions(workouts, activities, window) {
 
 const compare = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
 
-// The pending range, the chunk of it done this run (its newest 120 days) and the window read
-// around that chunk (a day either side), all worked out in SQL from sync_state. Fixed text.
+// The pending range, the part of it done this run, and the window read around that part (a day
+// either side), all worked out in SQL from sync_state. Fixed text. A range over 120 days is
+// done 120 days at a time, from its newest and its oldest end in turn (`next`): new saves
+// raise the newest end, so working only from there could restart the same part forever, while
+// the oldest end only moves down for older data.
 const ISO = "'%Y-%m-%dT%H:%M:%fZ'";
 const RANGE = `
-    WITH r(f, t) AS (
+    WITH r(f, t, side) AS (
         SELECT (SELECT value FROM sync_state WHERE source = 'pairing' AND key = 'from'),
-               (SELECT value FROM sync_state WHERE source = 'pairing' AND key = 'to')),
-    c(f, t, cf) AS (SELECT f, t, max(f, strftime(${ISO}, t, '-${CHUNK_DAYS} days')) FROM r WHERE f IS NOT NULL AND t IS NOT NULL),
-    e(lo, hi) AS (SELECT strftime(${ISO}, cf, '-1 day'), strftime(${ISO}, t, '+1 day') FROM c)`;
+               (SELECT value FROM sync_state WHERE source = 'pairing' AND key = 'to'),
+               coalesce((SELECT value FROM sync_state WHERE source = 'pairing' AND key = 'next'), 'new')),
+    c(f, t, side, cf, ct) AS (
+        SELECT f, t, side,
+               CASE WHEN side = 'old' THEN f ELSE max(f, strftime(${ISO}, t, '-${CHUNK_DAYS} days')) END,
+               CASE WHEN side = 'old' THEN min(t, strftime(${ISO}, f, '+${CHUNK_DAYS} days')) ELSE t END
+        FROM r WHERE f IS NOT NULL AND t IS NOT NULL),
+    e(lo, hi) AS (SELECT strftime(${ISO}, cf, '-1 day'), strftime(${ISO}, ct, '+1 day') FROM c)`;
 
 export function pairingReads(db) {
     return [
-        db.prepare(`${RANGE} SELECT c.f, c.t, c.cf, e.lo, e.hi FROM c, e`),
+        db.prepare(`${RANGE} SELECT c.f, c.t, c.side, c.cf, c.ct, e.lo, e.hi FROM c, e`),
         db.prepare(`${RANGE}
             SELECT w.id, w.start_time, w.end_time, l.activity_id AS linked, a.start_time AS partner_start
             FROM e JOIN workouts w ON w.start_time BETWEEN e.lo AND e.hi
@@ -99,7 +109,7 @@ export async function rePair(db, batch = statements => db.batch(statements)) {
     const span = range.results[0];
     if (!span) return false;
     const { links, replace } = pairSessions(workouts.results, activities.results, { from: span.lo, to: span.hi });
-    const done = span.cf <= span.f;
+    const done = span.cf <= span.f && span.ct >= span.t;
     await batch([
         db.prepare(`
             DELETE FROM session_links
@@ -111,9 +121,14 @@ export async function rePair(db, batch = statements => db.batch(statements)) {
             ON CONFLICT DO NOTHING
         `).bind(JSON.stringify(links)),
         db.prepare("DELETE FROM sync_state WHERE source = 'pairing' AND key = 'last_error'"),
-        done
-            ? db.prepare("DELETE FROM sync_state WHERE source = 'pairing' AND key IN ('from', 'to')")
-            : db.prepare("UPDATE sync_state SET value = ? WHERE source = 'pairing' AND key = 'to'").bind(span.cf),
+        ...(done
+            ? [db.prepare("DELETE FROM sync_state WHERE source = 'pairing' AND key IN ('from', 'to', 'next')")]
+            : [
+                span.side === 'old'
+                    ? db.prepare("UPDATE sync_state SET value = ? WHERE source = 'pairing' AND key = 'from'").bind(span.ct)
+                    : db.prepare("UPDATE sync_state SET value = ? WHERE source = 'pairing' AND key = 'to'").bind(span.cf),
+                writeState(db, 'pairing', { next: span.side === 'old' ? 'new' : 'old' }),
+            ]),
     ]);
     return true;
 }

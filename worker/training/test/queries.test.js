@@ -116,4 +116,39 @@ describe('queries per run', () => {
         const owed = await w.DB.prepare('SELECT rerun FROM sync_lock').first('rerun') === 1;
         assert.ok(saved || owed, 'the second webhook is not lost');
     });
+
+    test('a webhook that arrives as a run passes its deadline is left for the next run, not dropped', async t => {
+        w.hevy.workouts = [workout({ id: 'a', start: iso(Date.now() - 30 * HOUR) })];
+        await w.cron();
+        await w.cron();
+        t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+        w.hevy.intercept = async url => {
+            if (url.pathname !== '/v1/workouts/count') return null;
+            w.hevy.workouts.push(workout({ id: 'late', start: iso(Date.now() - HOUR) }));
+            await w.DB.prepare('UPDATE sync_lock SET rerun = 1').run(); // its webhook finds the lock held
+            t.mock.timers.tick(25_000); // Hevy was slow: the run is now past its 20-second limit
+            return null;
+        };
+        await runSync({ ...SECRETS, DB: w.DB }, 'webhook');
+        t.mock.timers.reset();
+        const saved = (await w.rows("SELECT id FROM workouts WHERE id = 'late'")).length === 1;
+        const owed = await w.DB.prepare('SELECT rerun FROM sync_lock').first('rerun') === 1;
+        assert.ok(saved || owed, 'the second webhook is not lost');
+        assert.equal(await w.DB.prepare('SELECT locked_until FROM sync_lock').first('locked_until'), 0, 'the lock is free');
+    });
+
+    test('a look owed from an earlier run stays owed when the Garmin run ends past its deadline', async t => {
+        w.garmin.activities = [activity({ id: 101, start: Date.now() - 5 * HOUR })];
+        await w.DB.prepare('UPDATE sync_lock SET rerun = 1, locked_until = 0 WHERE id = 1').run();
+        t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+        w.garmin.intercept = async url => {
+            if (url.pathname.startsWith('/activitylist-service')) t.mock.timers.tick(150_000); // Garmin was slow
+            return null;
+        };
+        await runSync({ ...SECRETS, DB: w.DB }, 'garmin');
+        t.mock.timers.reset();
+        assert.equal(w.hevy.calls.length, 0, 'no time was left for the look');
+        assert.equal(await w.DB.prepare('SELECT rerun FROM sync_lock').first('rerun'), 1, 'still owed');
+        assert.equal(await w.DB.prepare('SELECT locked_until FROM sync_lock').first('locked_until'), 0, 'the lock is free');
+    });
 });
