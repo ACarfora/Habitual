@@ -9,6 +9,7 @@ import {
     saveHrv, saveSleep, saveSummary, saveWeights, setHistoryStart, writeState,
 } from './db.js';
 import { SourceError } from './errors.js';
+import { rePair } from './pairing.js';
 import {
     OverBudget, cleanActivity, cleanHrv, cleanSleep, cleanSummary, cleanWeights, cutHeartRate, getToken, paths, request,
 } from './garmin.js';
@@ -203,7 +204,7 @@ async function activityPage(run, token, offset, limit, { deletions = null } = {}
 // oldest one it reached. Sent with the final save, after every page has been checked.
 function deleteMissing(run, deletions) {
     if (!deletions.sorted || deletions.oldest === null) return;
-    run.pending.push(deleteMissingActivities(run.db, new Date(deletions.oldest + DELETE_MARGIN).toISOString(), deletions.keep));
+    run.pending.push(...deleteMissingActivities(run.db, new Date(deletions.oldest + DELETE_MARGIN).toISOString(), deletions.keep));
 }
 
 async function readSummary(run, token, date, today) {
@@ -375,6 +376,7 @@ async function recentUnit(run, token, state, todo, manual) {
         run.skipped = true;
         return finishRecent(run, {}, manual);
     }
+    await pairEarly(run);
     const [queue] = await flush(run, [heartRateQueue(run.db, state.history_start ? later(state.history_start, addDays(today, -RECENT_DAYS + 1)) : addDays(today, -RECENT_DAYS + 1), last, false)]);
     await readHeartRates(run, token, queue.results, manual ? 2 : 3);
     if (manual) return finishRecent(run, {}, manual);
@@ -413,6 +415,26 @@ async function recentUnit(run, token, state, todo, manual) {
     for (const date of others) await readSummary(run, token, date, today);
     await readWeights(run, token, addDays(today, -RECENT_DAYS + 1), last);
     finishRecent(run, progress, manual);
+}
+
+// Pairs what this run has saved before the heart-rate queue is read, so a walk or a copy
+// without heart rate that was just paired gets its curve in this run (the queue takes paired
+// activities). Two queries, left out when they would not fit: the pass at the end of the run
+// pairs it anyway, and records any failure. A failure is passed on only if the waiting saves,
+// which go with the first query, may not have been made.
+async function pairEarly(run) {
+    if (run.used.queries + 4 > run.limits.queries) return;
+    let saved = false;
+    try {
+        await rePair(run.db, async statements => {
+            if (saved) return query(run, statements);
+            const results = await flush(run, statements);
+            saved = true;
+            return results;
+        });
+    } catch (error) {
+        if (!saved) throw error;
+    }
 }
 
 // Whether the next slot must finish the job (gate rule d). Refresh only ever sets it: clearing

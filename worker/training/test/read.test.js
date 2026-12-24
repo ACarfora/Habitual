@@ -29,6 +29,8 @@ describe('reading sessions and trends', () => {
             id: 'h-new', kind: 'lift', title: 'Push Day', start_time: '2026-03-03T10:00:00.000Z',
             end_time: '2026-03-03T11:00:00.000Z', local_date: '2026-03-03', duration_s: 3600,
             exercise_count: 1, working_sets: 2, volume_kg: 880,
+            // Filled in when the workout is paired with a Garmin recording (read-garmin.test.js).
+            paired_id: null, activity_type: null, avg_hr: null, max_hr: null, calories: null, distance_m: null,
         });
         assert.equal(body.next, null);
     });
@@ -144,8 +146,8 @@ describe('reading sessions and trends', () => {
         }
         const { sessionList, sessionDetail, trends } = await import('../src/read.js');
         const cost = async statements => (await w.DB.batch(statements)).reduce((n, r) => n + r.meta.rows_read, 0);
-        const list = await cost([sessionList(w.DB)]);
-        const detail = await cost(sessionDetail(w.DB, 'y400'));
+        const list = await cost(sessionList(w.DB));
+        const detail = await cost(sessionDetail(w.DB, { workoutId: 'y400', activityId: null }));
         const quarter = await cost(trends(w.DB, 12));
         const year = await cost(trends(w.DB, 52));
         assert.ok(list < 5_000, `list read ${list} rows`);

@@ -104,6 +104,44 @@ export function writeState(db, source, values) {
     `).bind(source, JSON.stringify(values));
 }
 
+// ---- Pairing range ----
+// Workouts and activities whose times changed must be paired again (pairing.js). Each save
+// widens one pending range in its own batch, so the range can never miss a change that was
+// saved. MIN and MAX in the upsert mean two saves in one run never overwrite each other.
+const WIDEN = `
+    INSERT INTO sync_state (source, key, value)
+    SELECT 'pairing', 'from', min(f) FROM span WHERE f IS NOT NULL HAVING min(f) IS NOT NULL
+    UNION ALL
+    SELECT 'pairing', 'to', max(t) FROM span WHERE t IS NOT NULL HAVING max(t) IS NOT NULL
+    ON CONFLICT (source, key) DO UPDATE SET
+        value = CASE WHEN key = 'from' THEN min(value, excluded.value) ELSE max(value, excluded.value) END`;
+
+// Covers [from, to] (new times) and the stored times of the given workouts and activities
+// (old times, read before the change in the same batch).
+export function widenPairing(db, { from = null, to = null, workoutIds = [], activityIds = [] }) {
+    return db.prepare(`
+        WITH span(f, t) AS (
+            SELECT start_time, coalesce(end_time, start_time) FROM workouts WHERE id IN (SELECT value FROM json_each(?1))
+            UNION ALL
+            SELECT start_time, coalesce(end_time, start_time) FROM activities WHERE id IN (SELECT value FROM json_each(?2))
+            UNION ALL
+            SELECT ?3, coalesce(?4, ?3) WHERE ?3 IS NOT NULL)
+        ${WIDEN}
+    `).bind(JSON.stringify(workoutIds), JSON.stringify(activityIds), from, to);
+}
+
+// A workout or activity whose times changed loses its link in the same batch that widens the
+// range, before the new times are saved. A kept link (pairing.js) is then always one whose
+// sides have not moved since it was made, so it still overlaps; the freed partner is re-paired
+// in its own part of the range (a range over 120 days is done in parts).
+export function unlinkMovedWorkouts(db, workouts) {
+    return db.prepare(`
+        DELETE FROM session_links WHERE workout_id IN (
+            SELECT w.id FROM json_each(?) i JOIN workouts w ON w.id = i.value ->> 'id'
+            WHERE w.start_time IS NOT i.value ->> 'start_time' OR w.end_time IS NOT i.value ->> 'end_time')
+    `).bind(JSON.stringify(workouts.map(({ id, start_time, end_time }) => ({ id, start_time, end_time }))));
+}
+
 // ---- Garmin (migration 0002) ----
 // Rows arrive already cleaned by garmin.js. Every SQL text below is fixed; values are bound.
 
@@ -186,23 +224,46 @@ export function reopenHistory(db, recentFrom) {
     `).bind(recentFrom);
 }
 
-// Activities whose curve is still wanted, newest first. Walks and activities without heart rate
-// are left out (design Q2). A curve fetched two or more days after the day the activity ended is
-// final. The end's London date is taken as UTC plus an hour: right in summer, and in winter at
-// worst a day late for a session ending after 23:00, which only means one more read.
+// Activities whose curve is still wanted: every activity paired with a workout, and unpaired
+// ones with heart rate that are not walks (auto-detected walks would add hundreds of calls for
+// curves nobody asked for, design Q2). A curve fetched two or more days after the day the
+// activity ended is final. The end's London date is taken as UTC plus an hour: right in summer,
+// and in winter at worst a day late for a session ending after 23:00, which only means one more
+// read. An activity is given up once any day it touches has failed three times: the end's day
+// is read first, so a session across midnight whose second day keeps failing would otherwise
+// never raise its first day's count. `lo`, `hi` and `onlyNew` are SQL expressions (placeholders or columns), never values.
 // `onlyNew` (the history unit) leaves out curves already fetched once: re-reading a recent,
 // unfinished curve is the recent unit's job, and must not hold the history load open.
+const hrQueue = (lo, hi, onlyNew) => `
+    FROM activities a
+    JOIN garmin_days g ON g.date = a.local_date
+    LEFT JOIN activity_hr h ON h.activity_id = a.id
+    WHERE a.local_date BETWEEN ${lo} AND ${hi} AND a.end_time IS NOT NULL
+      AND (EXISTS (SELECT 1 FROM session_links l WHERE l.activity_id = a.id)
+           OR (a.avg_hr IS NOT NULL AND coalesce(a.type_key, '') <> 'walking'))
+      AND (h.activity_id IS NULL OR (${onlyNew} = 0 AND h.complete = 0
+           AND substr(h.fetched_at, 1, 10) < date(max(a.local_date, date(a.end_time, '+1 hour')), '+2 days')))
+      AND g.hr_tries < 3
+      AND NOT EXISTS (SELECT 1 FROM garmin_days e WHERE e.date = date(a.end_time, '+1 hour') AND e.date > a.local_date AND e.hr_tries >= 3)`;
+
 export function heartRateQueue(db, from, to, onlyNew) {
     return db.prepare(`
-        SELECT a.id, a.start_time, a.end_time, a.local_date FROM activities a
-        JOIN garmin_days g ON g.date = a.local_date
-        LEFT JOIN activity_hr h ON h.activity_id = a.id
-        WHERE a.local_date BETWEEN ? AND ? AND a.end_time IS NOT NULL
-          AND a.avg_hr IS NOT NULL AND coalesce(a.type_key, '') <> 'walking'
-          AND (h.activity_id IS NULL OR (? = 0 AND h.complete = 0 AND substr(h.fetched_at, 1, 10) < date(max(a.local_date, date(a.end_time, '+1 hour')), '+2 days')))
-          AND g.hr_tries < 3
+        SELECT a.id, a.start_time, a.end_time, a.local_date ${hrQueue('?1', '?2', '?3')}
         ORDER BY a.start_time DESC LIMIT 12
     `).bind(from, to, onlyNew ? 1 : 0);
+}
+
+// How many curves the collector will still read, for /status: the recent unit's window (the
+// last 14 days from history_start, up to tomorrow), which re-reads unfinished curves, and before
+// it the history unit's, which reads only curves never fetched.
+export function countHeartRateQueue(db, today) {
+    return db.prepare(`
+        WITH h(start) AS (SELECT (SELECT value FROM sync_state WHERE source = 'garmin' AND key = 'history_start')),
+        b(hs, rf, hi) AS (SELECT start, CASE WHEN start IS NULL THEN date(?1, '-13 days') ELSE max(start, date(?1, '-13 days')) END,
+                                 date(?1, '+1 day') FROM h)
+        SELECT (SELECT COUNT(*) ${hrQueue('(SELECT rf FROM b)', '(SELECT hi FROM b)', '0')})
+             + (SELECT COUNT(*) ${hrQueue('(SELECT hs FROM b)', "(SELECT date(rf, '-1 day') FROM b)", '1')}) AS n
+    `).bind(today);
 }
 
 // What the history unit has to do, newest first, from history_start to `today`.
@@ -231,6 +292,24 @@ export function saveActivities(db, rows) {
             UPDATE garmin_days SET hr_tries = 0
             WHERE date IN (SELECT value ->> 'local_date' FROM json_each(?)
                            WHERE (value ->> 'id') > 0 AND (value ->> 'id') NOT IN (SELECT id FROM activities))
+        `).bind(json),
+        // Pairing: activities that are new, moved, or gained or lost heart rate; old and new times.
+        db.prepare(`
+            WITH incoming AS (
+                SELECT value ->> 'id' AS id, value ->> 'start_time' AS s, value ->> 'end_time' AS e, value ->> 'avg_hr' AS hr
+                FROM json_each(?) WHERE (value ->> 'id') > 0),
+            changed AS (
+                SELECT i.s, i.e, a.start_time AS os, a.end_time AS oe FROM incoming i LEFT JOIN activities a ON a.id = i.id
+                WHERE a.id IS NULL OR a.start_time IS NOT i.s OR a.end_time IS NOT i.e OR (a.avg_hr IS NULL) <> (i.hr IS NULL)),
+            span(f, t) AS (
+                SELECT s, coalesce(e, s) FROM changed
+                UNION ALL SELECT os, coalesce(oe, os) FROM changed WHERE os IS NOT NULL)
+            ${WIDEN}
+        `).bind(json),
+        db.prepare(`
+            DELETE FROM session_links WHERE activity_id IN (
+                SELECT a.id FROM json_each(?) i JOIN activities a ON a.id = i.value ->> 'id'
+                WHERE a.start_time IS NOT i.value ->> 'start_time' OR a.end_time IS NOT i.value ->> 'end_time')
         `).bind(json),
         db.prepare(`
             INSERT INTO activities (id, type_key, parent_type_id, start_time, end_time, local_date, elapsed_s,
@@ -263,10 +342,18 @@ export function saveActivities(db, rows) {
 
 // Activities newer than `after` that Garmin no longer lists. `keep` holds every ID Garmin sent,
 // cleaned or not, so an item that failed cleaning never loses its stored row.
+// Returns two statements: the pairing range is widened by what is about to go.
 export function deleteMissingActivities(db, after, keep) {
-    return db.prepare(`
-        DELETE FROM activities WHERE start_time > ? AND id NOT IN (SELECT value FROM json_each(?))
-    `).bind(after, JSON.stringify(keep));
+    const ids = JSON.stringify(keep);
+    return [
+        db.prepare(`
+            WITH span(f, t) AS (
+                SELECT start_time, coalesce(end_time, start_time) FROM activities
+                WHERE start_time > ? AND id NOT IN (SELECT value FROM json_each(?)))
+            ${WIDEN}
+        `).bind(after, ids),
+        db.prepare('DELETE FROM activities WHERE start_time > ? AND id NOT IN (SELECT value FROM json_each(?))').bind(after, ids),
+    ];
 }
 
 export function saveSummary(db, row) {

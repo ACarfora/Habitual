@@ -3,7 +3,7 @@
 import { toIso, toLocalDate } from './dates.js';
 import {
     clearUnreadable, countWorkouts, deleteWorkouts, findCurrent, markUnreadable, pendingTemplates,
-    readState, saveTemplate, saveWorkouts, templateFailed, writeState,
+    readState, saveTemplate, saveWorkouts, templateFailed, unlinkMovedWorkouts, widenPairing, writeState,
 } from './db.js';
 import { SourceError } from './errors.js';
 
@@ -166,6 +166,16 @@ async function savePage({ db }, rawWorkouts, { deletedIds = [], progress = {} } 
     const changed = items.filter(item => !current.has(item.workout.id));
 
     const statements = [];
+    if (deletedIds.length || changed.length) {
+        // Pairing: the new times of changed workouts, and the stored times of changed and
+        // deleted ones, read before this batch changes them.
+        const times = changed.flatMap(({ workout }) => [workout.start_time, workout.end_time]).filter(Boolean).sort();
+        statements.push(widenPairing(db, {
+            from: times[0] ?? null, to: times.at(-1) ?? null,
+            workoutIds: [...deletedIds, ...changed.map(item => item.workout.id)],
+        }));
+        if (changed.length) statements.push(unlinkMovedWorkouts(db, changed.map(item => item.workout)));
+    }
     if (deletedIds.length) statements.push(deleteWorkouts(db, deletedIds));
     if (changed.length) statements.push(...saveWorkouts(db, changed));
     if (deletedIds.length || changed.length) statements.push(clearUnreadable(db, [...deletedIds, ...usable.keys()]));

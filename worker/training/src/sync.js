@@ -4,8 +4,9 @@
 import { todayLondon } from './dates.js';
 import { readState, writeState } from './db.js';
 import { SourceError } from './errors.js';
-import { garminGate, garminSession } from './garmin-sync.js';
+import { LIMITS, garminGate, garminSession } from './garmin-sync.js';
 import { syncHevy, syncHevyNewest } from './hevy.js';
+import { rePair } from './pairing.js';
 
 // The Garmin schedule, 90 minutes after Hevy's so the two never race for the lock. Must match
 // wrangler.toml; a test checks that it does.
@@ -39,6 +40,44 @@ const COOLDOWN_MS = {
 // Refresh waits these out, but tries a key again at once, so a renewed key works straight away.
 const REFRESH_RESPECTS = ['garmin_rate_limited', 'garmin_access_denied'];
 
+// Cloudflare's free plan allows 50 D1 queries per run, a batch counting as one. Every query a
+// run makes goes through this count, so a step starts only if what is left covers it and what
+// must follow (design 2.2). Statements reach D1 as D1 made them.
+const QUERY_LIMIT = 50;
+// What each later step can use at most. The lock's final release (one) is always kept back.
+const PAIR_QUERIES = 3;                                       // read, write, and a failure's code
+const SECOND_LOOK_QUERIES = 7 + PAIR_QUERIES;                 // two records, the newest page, its exercises; then pairing
+const MANUAL_GARMIN_QUERIES = 1 + 2 + LIMITS.manual.queries + 1; // the gap check, two records, the unit, its counts
+export function countQueries(db) {
+    const original = new WeakMap();
+    let used = 0;
+    const wrap = statement => {
+        const proxy = new Proxy(statement, {
+            get(target, prop) {
+                if (prop === 'bind') return (...args) => wrap(target.bind(...args));
+                if (prop === 'run' || prop === 'all' || prop === 'first' || prop === 'raw') {
+                    return (...args) => {
+                        used += 1;
+                        return target[prop](...args);
+                    };
+                }
+                const value = Reflect.get(target, prop, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+            },
+        });
+        original.set(proxy, statement);
+        return proxy;
+    };
+    return {
+        prepare: sql => wrap(db.prepare(sql)),
+        batch: statements => {
+            used += 1;
+            return db.batch(statements.map(statement => original.get(statement) ?? statement));
+        },
+        left: () => QUERY_LIMIT - used,
+    };
+}
+
 // Takes the lock in one conditional UPDATE, so two runs cannot both succeed. `owed` is true when
 // a webhook asked for a second look during a run that ended without giving it (one Cloudflare
 // cut off, for instance): a Garmin run then reads Hevy's newest page as well.
@@ -57,19 +96,42 @@ async function takeLock(db, owner, trigger) {
     return { taken: results.at(-1).meta.changes === 1, owed: before?.rerun === 1 && before.locked_until <= now };
 }
 
+// A second look owed from an earlier run: taken if the queries left cover it, otherwise asked
+// for again, for the next run. Returns true if it is to be taken now.
+async function owedLook(db, owner) {
+    if (db.left() >= SECOND_LOOK_QUERIES + 1) return true;
+    await db.prepare('UPDATE sync_lock SET rerun = 1 WHERE id = 1 AND owner = ?').bind(owner).run();
+    return false;
+}
+
 // Clears a webhook's request without freeing the lock. Returns true if there was one.
 async function takeRerun(db, owner) {
     const result = await db.prepare('UPDATE sync_lock SET rerun = 0 WHERE id = 1 AND owner = ? AND rerun = 1').bind(owner).run();
     return result.meta.changes === 1;
 }
 
-// Frees the lock unless a webhook arrived meanwhile. Returns true if one did.
+// Frees the lock unless a webhook arrived meanwhile. Returns true if one did. When the queries
+// left would not cover a second look, the request is left in place for the next run (the lock
+// is freed by the caller's last step).
 async function freeLockUnlessAsked(db, owner) {
+    if (db.left() < 1 + SECOND_LOOK_QUERIES + 1) return false;
     const [, asked] = await db.batch([
         db.prepare('UPDATE sync_lock SET locked_until = 0, owner = NULL WHERE id = 1 AND owner = ? AND rerun = 0').bind(owner),
         db.prepare('UPDATE sync_lock SET rerun = 0 WHERE id = 1 AND owner = ? AND rerun = 1').bind(owner),
     ]);
     return asked.meta.changes === 1;
+}
+
+// Re-pairs whatever this run's saves put in the pending range. Run while holding the lock,
+// after the run's work and again after any second look, whatever stopped the work. A failure
+// is recorded with a fixed code and does not stop the run.
+async function pairUp(db) {
+    if (db.left() < PAIR_QUERIES + 1) return; // the range stays pending for the next run
+    try {
+        await rePair(db);
+    } catch {
+        await writeState(db, 'pairing', { last_error: 'pairing_failed' }).run().catch(() => {});
+    }
 }
 
 async function freeLock(db, owner) {
@@ -133,7 +195,7 @@ async function refreshGarmin(db, hevyCalls, now) {
 // Returns false if nothing ran: another run is going, a refresh came too soon, or the Garmin
 // schedule found nothing due.
 export async function runSync(env, trigger) {
-    const db = env.DB;
+    const db = countQueries(env.DB);
     const hevyKey = (env.HEVY_API_KEY || '').trim();
     const garminKey = (env.GARMIN_API_KEY || '').trim();
     const owner = crypto.randomUUID();
@@ -150,11 +212,15 @@ export async function runSync(env, trigger) {
     try {
         if (trigger === 'garmin') {
             await runGarmin(db, garminKey, 'cron', deadline - GARMIN_RESERVE_MS, due);
+            await pairUp(db);
             // A webhook owed from a cut-off run, or one that arrived meanwhile, gets Hevy's newest
             // page, read while the lock is still held. A newest-page read is not a full pass, so
             // it never counts as Hevy succeeding.
-            const asked = lock.owed ? (await takeRerun(db, owner), true) : await freeLockUnlessAsked(db, owner);
-            if (asked && Date.now() < deadline) await hevyNewest(true);
+            const asked = lock.owed ? await owedLook(db, owner) : await freeLockUnlessAsked(db, owner);
+            if (asked && Date.now() < deadline) {
+                await hevyNewest(true);
+                await pairUp(db);
+            }
             return true;
         }
 
@@ -162,12 +228,20 @@ export async function runSync(env, trigger) {
         const hevyDeadline = trigger === 'manual' ? started + MANUAL_HEVY_MS : deadline;
         const hevyError = await collect(db, 'hevy', hevyKey, () => syncHevy(db, hevyKey, hevyDeadline, counter));
         if (trigger === 'manual') {
-            if (await takeRerun(db, owner) && Date.now() < deadline) await hevyNewest(Boolean(hevyError));
+            // A webhook during the Hevy pass: looked at now if that leaves room to pair and free.
+            if (db.left() >= 1 + SECOND_LOOK_QUERIES + 1 && await takeRerun(db, owner) && Date.now() < deadline) {
+                await hevyNewest(Boolean(hevyError));
+            }
             const garminStop = started + MANUAL_GARMIN_MS;
-            const start = Date.now() < garminStop && await refreshGarmin(db, counter.calls, Date.now());
+            const start = Date.now() < garminStop && db.left() >= MANUAL_GARMIN_QUERIES + PAIR_QUERIES + 1
+                && await refreshGarmin(db, counter.calls, Date.now());
             if (start) await runGarmin(db, garminKey, 'manual', garminStop, { recent: true, history: false }, start);
         }
-        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) await hevyNewest(Boolean(hevyError));
+        await pairUp(db);
+        if (await freeLockUnlessAsked(db, owner) && Date.now() < deadline) {
+            await hevyNewest(Boolean(hevyError));
+            await pairUp(db);
+        }
     } finally {
         await freeLock(db, owner);
     }

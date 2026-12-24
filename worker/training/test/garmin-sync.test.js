@@ -68,6 +68,25 @@ describe('collecting from Garmin', () => {
         assert.ok(Number(await state('run_queries')) <= 28);
     });
 
+    test('what the page reads holds none of what Garmin sent beyond the named fields', async () => {
+        const start = typicalDay();
+        w.hevy.workouts = [workout({ id: 'lift', start: new Date(start + 60_000).toISOString() })];
+        await w.cron();
+        await w.garminCron();
+        const replies = [];
+        for (const path of ['/status', '/sessions']) replies.push(await (await w.get(path)).text());
+        const { sessions } = JSON.parse(replies[1]);
+        assert.deepEqual(sessions.map(s => [s.id, s.paired_id]), [['h-lift', 'g-101'], ['g-102', null]]);
+        for (const id of ['h-lift', 'g-101', 'g-102']) {
+            const r = await w.get(`/sessions/${id}`);
+            assert.equal(r.status, 200, id);
+            replies.push(await r.text());
+        }
+        assert.doesNotMatch(replies.join('\n'), NEVER);
+        assert.doesNotMatch(replies.join('\n'), /TimeLocal|Latitude|Longitude|locationName|ownerDisplay|ownerFull|userProfile|activityName/); // Garmin's own field names
+        assert.doesNotMatch(await everything(), NEVER);
+    });
+
     test('a slot with nothing due calls nothing', async () => {
         typicalDay();
         await w.garminCron();
@@ -429,7 +448,9 @@ describe('collecting from Garmin', () => {
             assert.equal(await count('hrv_nights'), 61);
             assert.equal(await count('daily_summary'), 61);
             assert.equal(await count('weights'), 21);
-            assert.equal(await count('activity_hr'), 30, 'every activity with heart rate');
+            // Every activity with heart rate, plus the one paired with the Hevy workout (day 60).
+            assert.equal(await count('activity_hr'), 31, 'every activity with heart rate, and every paired one');
+            assert.deepEqual(await w.rows('SELECT workout_id, activity_id FROM session_links'), [{ workout_id: 'w1', activity_id: 1060 }]);
             assert.equal((await w.rows(`SELECT COUNT(*) AS n FROM garmin_days WHERE date BETWEEN ? AND ? AND (summary_at IS NULL OR sleep_at IS NULL OR hrv_at IS NULL)`, first, today()))[0].n, 0);
             assert.equal(await state('last_error', 'garmin_history'), null);
 
