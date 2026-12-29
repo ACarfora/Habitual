@@ -167,6 +167,13 @@ export function sessionDetail(db, { workoutId, activityId }) {
                 v.resting_hr, v.bb_at_wake
             FROM n JOIN v_daily_health v ON v.date = n.date
         `).bind(...ids),
+        // Each exercise against the last time it was done (migration 0003). Last, so the read
+        // costs above can be measured without it.
+        db.prepare(`
+            SELECT exercise_position, basis, first_time, prev_date, same_title, top_kg, prev_top_kg,
+                   reps_at_top, prev_reps_at_top, reps_total, prev_reps_total
+            FROM v_exercise_compare WHERE workout_id = ?
+        `).bind(workoutId),
     ];
 }
 
@@ -190,6 +197,13 @@ function recording(row) {
     };
 }
 
+// SQLite gives 0 and 1 for true and false.
+function comparison(row) {
+    if (!row) return null;
+    const { exercise_position, first_time, same_title, ...figures } = row;
+    return { ...figures, first_time: first_time === 1, same_title: same_title === 1 };
+}
+
 // Returns null when there is no such session.
 export async function getSession(env, id) {
     const workoutId = id.match(/^h-([\w-]{1,64})$/)?.[1] ?? null;
@@ -198,13 +212,14 @@ export async function getSession(env, id) {
     if (!workoutId && !(Number.isSafeInteger(activityId) && activityId > 0)) return null;
 
     const ids = { workoutId, activityId: workoutId ? null : activityId };
-    const [session, exercises, sets, activity, hr, goingIn] = (await env.DB.batch(sessionDetail(env.DB, ids))).map(r => r.results);
+    const [session, exercises, sets, activity, hr, goingIn, compared] = (await env.DB.batch(sessionDetail(env.DB, ids))).map(r => r.results);
     if (!session.length) return null;
     return {
         session: session[0],
         exercises: exercises.map(({ position, ...exercise }) => ({
             ...exercise,
             sets: sets.filter(s => s.exercise_position === position).map(({ exercise_position, ...set }) => set),
+            compare: comparison(compared.find(c => c.exercise_position === position)),
         })),
         activity: recording(activity[0]),
         // Parsed from our own stored JSON: [seconds from the start, beats per minute] pairs.

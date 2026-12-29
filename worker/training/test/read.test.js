@@ -151,7 +151,9 @@ describe('reading sessions and trends', () => {
         const quarter = await cost(trends(w.DB, 12));
         const year = await cost(trends(w.DB, 52));
         assert.ok(list < 5_000, `list read ${list} rows`);
-        assert.ok(detail < 500, `detail read ${detail} rows`);
+        // Comparing each exercise with last time (migration 0003) reads its sets a few times over:
+        // about 60 rows an exercise, so this session of 7 reads about 950. Over 5,000 a day fit.
+        assert.ok(detail < 1_500, `detail read ${detail} rows`);
         // The free plan allows 5 million rows a day: 250 loads at 20,000, 62 at 80,000.
         assert.ok(quarter < 20_000, `12 weeks of trends read ${quarter} rows`);
         assert.ok(year < 80_000, `a year of trends read ${year} rows`);

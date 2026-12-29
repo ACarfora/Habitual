@@ -321,7 +321,8 @@ describe('reading Garmin data', () => {
         assert.ok(pairing < 500, `re-pairing two days read ${pairing} rows`);
         assert.ok(first < 5_000, `list page 1 read ${first} rows`);
         assert.ok(second < 5_000, `list page 2 read ${second} rows`);
-        assert.ok(lift < 600, `a lift read ${lift} rows`);
+        // Includes comparing each exercise with last time (migration 0003): about 60 rows an exercise.
+        assert.ok(lift < 1_600, `a lift read ${lift} rows`);
         assert.ok(walk < 600, `a Garmin session read ${walk} rows`);
         assert.ok(status < 5_000, `the status read ${status} rows`);
     });
