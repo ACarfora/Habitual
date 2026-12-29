@@ -8,7 +8,9 @@
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
     "probe": "node scripts/garmin-probe.mjs",
-    "probe:checks": "node scripts/garmin-probe.mjs --checks"
+    "probe:checks": "node scripts/garmin-probe.mjs --checks",
+    "page": "node scripts/dev-server.mjs",
+    "seed:local": "wrangler d1 execute habitual-training --local --file scripts/seed-local.sql"
   },
   "devDependencies": {
     "miniflare": "5.20261210.1",
