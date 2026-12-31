@@ -428,7 +428,10 @@ const Training = (() => {
     let next = null; // marker for the next page of sessions
     let listShown = LIST_STEP;
     let loadingMore = false;
-    let sessionHeading = null; // focused when an earlier session opens
+    let sessionHeading = null; // focused when an earlier session opens, and on going back
+    let backButton = null;
+    let rowButtons = new Map(); // session id → its button in the history list
+    let moreButton = null;
     let generation = 0; // each opening counts up; replies for an older one are not drawn
     let lastAskedAt = null; // when this page last asked the Worker to check Hevy and Garmin (memory only)
     let checkedAt = null; // set when the Worker had already just checked, for the footer
@@ -453,6 +456,10 @@ const Training = (() => {
         node.append(visible, el('span', 'visually-hidden', spoken));
         return node;
     }
+
+    // Redrawing replaces the buttons, so whichever had the keyboard focus must be given it again.
+    const hasFocus = node => node !== null && document.activeElement === node;
+    const refocus = node => node.focus({ preventScroll: true });
 
     function button(className, label, onClick) {
         const node = el('button', className, label);
@@ -523,6 +530,10 @@ const Training = (() => {
         shownId = null;
         list = [];
         next = null;
+        sessionHeading = null;
+        backButton = null;
+        rowButtons = new Map();
+        moreButton = null;
         $('training-session').replaceChildren();
         $('training-list').replaceChildren();
         trends = null;
@@ -685,16 +696,25 @@ const Training = (() => {
         setUp();
         shownId = session.id;
         if (isLatest) latest = { detail, session };
-        const parts = [];
-        if (!isLatest) parts.push(button('training-back', '← Back to latest', backToLatest));
+        const onHeading = hasFocus(sessionHeading);
+        const onBack = hasFocus(backButton);
+        const parts = isLatest ? [] : [backControl()];
         parts.push(sessionCard(detail, session), garminCard(detail, session, current));
         $('training-session').replaceChildren(...parts);
+        if (onHeading) refocus(sessionHeading);
+        else if (onBack && !isLatest) refocus(backButton);
         if (list.length) drawList();
+    }
+
+    function backControl() {
+        backButton = button('training-back', '← Back to latest', backToLatest);
+        return backButton;
     }
 
     function backToLatest() {
         if (latest) {
             renderSession(latest.detail, latest.session, { isLatest: true });
+            focusSession(latest.session);
             return;
         }
         // The newest session never loaded: try again.
@@ -713,7 +733,7 @@ const Training = (() => {
         } else {
             shownId = session.id;
             sessionHeading = null;
-            $('training-session').replaceChildren(button('training-back', '← Back to latest', backToLatest), note('Loading…'));
+            $('training-session').replaceChildren(backControl(), note('Loading…'));
             focusSession(session);
         }
         const reply = await TrainingData.fetchSession(session.id);
@@ -724,7 +744,7 @@ const Training = (() => {
                 if (!cached) focusSession(session);
             }
         } else if (!cached && shownId === session.id && reply.reason !== 'unauthorized') {
-            $('training-session').replaceChildren(button('training-back', '← Back to latest', backToLatest),
+            $('training-session').replaceChildren(backControl(),
                 note("Couldn't open that session. Try again when you're online."));
         }
     }
@@ -748,6 +768,10 @@ const Training = (() => {
     function drawList() {
         const root = $('training-list');
         const rows = list.filter(s => s.id !== shownId);
+        const [focusedRow] = [...rowButtons].find(([, control]) => hasFocus(control)) ?? [];
+        const onMore = hasFocus(moreButton);
+        rowButtons = new Map();
+        moreButton = null;
         if (!rows.length) {
             root.replaceChildren();
             return;
@@ -760,17 +784,31 @@ const Training = (() => {
             const item = el('li');
             item.append(control);
             items.append(item);
+            rowButtons.set(session.id, control);
         }
         root.replaceChildren(el('h3', 'training-section-title', 'Session history'), items);
-        if (rows.length > listShown || next) root.append(button('training-more', 'Show more', showMore));
+        if (rows.length > listShown || next) {
+            moreButton = button('training-more', 'Show more', showMore);
+            root.append(moreButton);
+        }
+        if (rowButtons.has(focusedRow)) refocus(rowButtons.get(focusedRow));
+        else if (onMore && moreButton) refocus(moreButton);
     }
 
     const showMore = () => run(generation, readMore);
 
     async function readMore() {
+        // The first new row takes the place of the button, so focus goes there.
+        const redraw = () => {
+            const shown = rowButtons.size;
+            const onMore = hasFocus(moreButton);
+            drawList();
+            const added = [...rowButtons.values()][shown];
+            if (onMore && added) refocus(added);
+        };
         listShown += LIST_STEP;
         if (list.filter(s => s.id !== shownId).length >= listShown || !next) {
-            drawList();
+            redraw();
             return;
         }
         if (loadingMore) return;
@@ -783,7 +821,7 @@ const Training = (() => {
             }
         } finally {
             loadingMore = false;
-            drawList();
+            redraw();
         }
     }
 
@@ -1020,6 +1058,7 @@ const Training = (() => {
     async function refreshNow() {
         if (refreshing || !isOnline()) return;
         const gen = ++generation;
+        const hadFocus = hasFocus($('training-refresh')); // lost while the button is switched off
         refreshing = true;
         updateRefreshButton();
         try {
@@ -1031,6 +1070,7 @@ const Training = (() => {
         } finally {
             refreshing = false;
             updateRefreshButton();
+            if (hadFocus && (!document.activeElement || document.activeElement === document.body)) refocus($('training-refresh'));
         }
     }
 

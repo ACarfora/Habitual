@@ -10,7 +10,7 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - Self-hosted fonts and icons in `/assets/fonts` (Manrope, Plus Jakarta Sans, Material Symbols). No third-party requests from the page
 - Persistence via localStorage, with optional cross-device sync through a Cloudflare Worker backed by Cloudflare KV
 - Installable PWA: service worker for offline caching, web app manifest
-- Training data (being built, see Training dashboard below): a second Cloudflare Worker, `habitual-training`, backed by Cloudflare D1. It collects from the Hevy API and the Garmin Connect Personal API
+- Training data (see Training dashboard below): a second Cloudflare Worker, `habitual-training`, backed by Cloudflare D1. It collects from the Hevy API and the Garmin Connect Personal API
 - Node and Wrangler are used only to test and deploy the training Worker, never for the site
 
 ## File structure
@@ -28,7 +28,7 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - `/worker/sync-worker.js` - Cloudflare Worker source for the sync API. Deployed to Cloudflare separately; pushing to GitHub does not update it
 - `/worker/training/` - `habitual-training` Worker. Deployed with Wrangler; pushing to GitHub does not update it
   - `src/index.js` routes and replies, `auth.js` token checks, `sync.js` the shared lock, the run and its query count, `hevy.js` Hevy requests and field filter, `garmin.js` Garmin requests and field filter, `garmin-sync.js` the Garmin schedule, budget and collection, `pairing.js` matching workouts to Garmin recordings, `read.js` what the page reads, `db.js` writes, `dates.js`, `errors.js`
-  - `migrations/` D1 schema and views (`0003` compares each exercise with the last time it was done), `test/` tests with invented data only (including the page's scripts, run in Node against a stand-in page), `scripts/garmin-probe.mjs` prints the shape of Garmin's replies (never values), `scripts/dev-server.mjs` serves the site locally against a local or the live Worker, `scripts/seed-local.sql` invented sample data for the local D1, `wrangler.toml` config
+  - `migrations/` D1 schema and views (`0003` compares each exercise with the last time it was done, `0004` gives each lift's latest figures, `0005` makes "last time" mean the last time with working sets), `test/` tests with invented data only (including the page's scripts, run in Node against a stand-in page), `scripts/garmin-probe.mjs` prints the shape of Garmin's replies (never values), `scripts/dev-server.mjs` serves the site locally against a local or the live Worker, `scripts/seed-local.sql` invented sample data for the local D1, `wrangler.toml` config
 - `/docs/TRAINING.md` - Detailed build plan. **May not exist**: it is an uncommitted local copy, excluded through `.git/info/exclude` (a fresh clone has neither the file nor the exclusion). Read it if it is there; if not, this file holds the decisions
 - `/assets/` - SVG favicons, PNG app icons (light/dark variants), fonts and their licences, design reference files. Never commit HTML here: Pages would serve it on the same origin as the stored tokens
 
@@ -55,6 +55,7 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - Each Worker has its own bearer token. Habit sync uses `Sync.getToken()`; training uses a separate read-only token (`habitual_training_token`). The tokens are the security boundary: the page shell is public and holds no data. Do not add client-side passcodes or password gates.
 - Secrets via `wrangler secret put` remotely and `.dev.vars` locally (gitignored). Never ask the user to paste a secret value into the session.
 - Training Worker commands, run in `worker/training/` after `npm install`: `npm test` (the real Worker and a local D1 against a fake Hevy, plus the page's scripts), `npm run test:tz` (the same in two other time zones), `npm run dev`, `npm run seed:local` (invented sample data), `npm run page -- --worker local|live` (the site at localhost:8000 against that Worker), `npx wrangler deploy --dry-run`. Deploying and remote migrations need the user's go-ahead.
+- `npm run dev` runs with Wrangler's keyboard shortcuts off, on purpose: `l` switches it to the live database and `t` opens a public address to it. Never add `--remote`, and never run `seed-local.sql` with it (it starts by deleting everything).
 - D1 schema changes are new numbered migrations in `worker/training/migrations/`. Never edit a migration that has been applied remotely.
 - **Never use `INSERT OR REPLACE` on parent tables** (`workouts`, `exercises`). It deletes the existing row first, and `ON DELETE CASCADE` silently wipes every child set. Use `INSERT ... ON CONFLICT(...) DO UPDATE`.
 - All D1 queries use bound parameters (`.bind()`). No string-built SQL.
@@ -67,10 +68,15 @@ Live at habitual.themantraproject.com using GitHub Pages, proxied through Cloudf
 - Every change must work in both light and dark themes, and at desktop and mobile widths.
 - localStorage is the primary store for habits. Habits must work fully without any Worker (offline, or no token). The Training view needs the training API but must degrade gracefully: cached data when offline, clear guidance when there's no token. Do not add servers or API calls beyond the two Workers.
 
-## Training dashboard (in progress on `training-v2`)
-A private page that joins each Hevy workout to its Garmin recording and to that day's recovery. It leads with the latest session, then earlier sessions, this week against last week, and trends. Historic data only, never live.
+## Training dashboard
+A private page that joins each Hevy workout to its Garmin recording and to that day's recovery. Historic data only, never live. Three tabs:
+- **Session**: the latest session of any kind (sets, comparison with last time, Garmin metrics, going in), then the session history.
+- **Lifts**: the latest figures for the five main lifts, with the others behind a button.
+- **Week**: this week beside last week, then how each main lift compared.
 
-**Status:** Phase 1 (old block tracker removed, site hardened) is done. Phase 2 (Worker, D1 and Hevy) was signed off on 21 Dec 2026: the Worker is deployed and collecting Hevy, with 164 of 164 workouts loaded. Phase 3 (Garmin and pairing) went live and was signed off on 29 Dec 2026; the Garmin history load continues in the background and is checked before release. Phase 4 (the page) was signed off on 31 Dec 2026: migration 0003 is applied and the Worker deployed; the page has three tabs (Session, Lifts, Week), with Session built and the other two filled in Phase 5, and it reaches the site only at the Phase 5 merge. Next: 5. Lifts and Week tabs, the Phase 4 review's minor fixes, release. A charts tab comes later with its own plan. Stop at the end of each phase for the user to check. Nothing merges to `main` until Phase 5. Charts and visual design are out of scope here and get their own plan later; present figures plainly in the existing style.
+How it works: Hevy's webhook and the schedules make the Worker collect into D1; the page reads it with the read-only token. Opening the view draws the saved copy first, then reads. It asks the Worker to check again only while a lift from the last 24 hours has no recording, or when Refresh is pressed. The Week and Lifts figures load beside the sessions and never hold them up.
+
+A charts tab comes later with its own plan. Until then present figures plainly, in the existing style. The page compares; it never suggests weights.
 
 **Security rules**
 - Four separate Worker secrets: `HEVY_API_KEY` (can also write to Hevy), `GARMIN_API_KEY` (expires within a year), `HEVY_WEBHOOK_SECRET`, `TRAINING_READ_TOKEN`. Only the read token ever reaches a browser. It is pasted in, never taken from a URL.
@@ -85,8 +91,13 @@ A private page that joins each Hevy workout to its Garmin recording and to that 
 - Pair a workout with the Garmin activity that overlaps it most, if that covers at least half of the shorter one. Garmin end time is start plus *elapsed* duration.
 - Estimated 1RM is Epley for 1 to 12 reps, excluding warm-ups; a single rep counts as its own weight. Volume excludes warm-ups.
 - "Going in" shows the night's sleep and HRV, resting HR, and Body Battery at wake (`bodyBatteryAtWakeTime`), not all-day figures.
+- "Last time" is the last earlier workout with the same title that has a working set of the exercise, or failing that the last on any day. Sessions where it was only warmed up are passed over.
+- Weeks start on Monday, UK time. Last week is counted only up to the same time a week ago, so the two compare fairly.
+- "Sessions" in the Week tab counts everything except walks. Its averages skip days with no data, and weight shows how many weigh-ins it used.
+- The main lifts are `MAIN_LIFTS` in `training.js`, by Hevy template ID, in the order shown.
+- A Lifts row comes only from the lift's latest workout: its heaviest working set and that day's best estimated 1RM.
 - Garmin's personal API has no training readiness or training status.
 - Volume and 1RM count only `weight_reps` exercises. For weighted or assisted bodyweight moves the logged weight is not the weight lifted.
-- Check rows read when changing a view (5 million a day free). `v_exercise_e1rm` is written so a date filter reaches the workouts first; a plain join reads every set ever.
+- Check rows read when changing a view (5 million a day free). Always read `v_exercise_compare` for given workouts, never whole. `v_exercise_e1rm` is written so a date filter reaches the workouts first; a plain join reads every set ever.
 - CPU: runs measure about 19 ms against the free plan's 10 ms, mostly start-up cost that code changes can't remove. Cloudflare has allowed them (decided 21 Dec 2026: stay on the free plan, keep runs few, and move to the paid plan if the dashboard's error rate rises above 0%). Hevy runs every 3 hours plus its webhook; Garmin runs after each workout plus once or twice a day.
 - Cloudflare's free plan allows 50 outbound calls, 50 D1 queries and 10 ms CPU per run, so load history in small resumable units.

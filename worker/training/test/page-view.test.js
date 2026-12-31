@@ -758,6 +758,83 @@ test('"showing data from" is the last time everything was read, not a part of it
     assert.match($('training-status').textContent, /showing data from Sun 13 Dec, 08:05/);
 });
 
+// ---- Keyboard focus: a redraw never leaves it on something no longer on the page ----
+
+const twelve = () => {
+    const all = Array.from({ length: 12 }, (_, i) => liftDetail({ session: { id: `h-${i}`, title: `Session ${i}`, start_time: ago((48 + i) * HOUR), end_time: ago((47 + i) * HOUR) } }));
+    return { sessions: all.map(d => d.session), details: Object.fromEntries(all.map(d => [d.session.id, d])) };
+};
+const row = (buttons, name) => buttons('training-list').find(b => b.textContent.includes(`${name}${D}`));
+const heading = $ => $('training-session').all().find(n => n.classList.contains('training-session-title'));
+
+test('opening a session and going back both move focus to the heading', async () => {
+    const { Training, $, buttons, document } = opened(worker(twelve()));
+    Training.show();
+    await settle();
+    // Twice: the second time it is drawn from the saved copy, then again from the reply.
+    for (let i = 0; i < 2; i++) {
+        row(buttons, 'Session 3').focus();
+        row(buttons, 'Session 3').click();
+        await settle();
+        assert.match(heading($).textContent, /^Session 3/);
+        assert.equal(document.activeElement, heading($), `opened, time ${i + 1}`);
+        const back = buttons('training-session')[0];
+        back.focus();
+        back.click();
+        assert.match(heading($).textContent, /^Session 0/);
+        assert.equal(document.activeElement, heading($), `back, time ${i + 1}`);
+    }
+});
+
+test('a re-read keeps focus on the back button and on a history row', async () => {
+    const { Training, $, buttons, document } = opened(worker(twelve()));
+    Training.show();
+    await settle();
+    row(buttons, 'Session 3').focus();
+    Training.resume();
+    await settle();
+    assert.equal(document.activeElement, row(buttons, 'Session 3'));
+    row(buttons, 'Session 3').click();
+    await settle();
+    buttons('training-session')[0].focus();
+    Training.renderSession(twelve().details['h-3'], twelve().sessions[3], { isLatest: false });
+    assert.equal(document.activeElement, buttons('training-session')[0]);
+    assert.equal(document.activeElement.textContent, '← Back to latest');
+});
+
+test('Show more moves focus to the first row it added', async () => {
+    const { Training, buttons, document } = opened(worker(twelve()));
+    Training.show();
+    await settle();
+    const more = buttons('training-list').at(-1);
+    assert.equal(more.textContent, 'Show more');
+    more.focus();
+    more.click();
+    await settle();
+    assert.equal(document.activeElement, row(buttons, 'Session 11'));
+});
+
+test('a redraw never takes focus from somewhere else', async () => {
+    const { Training, $, document } = opened(worker(twelve()));
+    Training.show();
+    await settle();
+    $('training-forget').focus();
+    Training.resume();
+    await settle();
+    assert.equal(document.activeElement, $('training-forget'));
+});
+
+test('the refresh button gets its focus back when it is ready again', async () => {
+    const { Training, $, document } = opened(worker(paired()));
+    Training.show();
+    await settle();
+    $('training-refresh').focus();
+    $('training-refresh').click();
+    document.activeElement = null; // browsers drop focus from a button that is switched off
+    await settle();
+    assert.equal(document.activeElement, $('training-refresh'));
+});
+
 // ---- Loading the Week and Lifts tabs ----
 
 const both = $ => [$('training-week').textContent, $('training-lifts').textContent];

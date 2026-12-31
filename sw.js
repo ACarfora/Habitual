@@ -1,7 +1,7 @@
 // Bump this version on every deploy to invalidate the cache.
 // It must match the ?v= on the CSS and JS links in index.html: Cloudflare caches
 // those files but not the HTML, so unversioned URLs can pair new HTML with old JS.
-const CACHE_VERSION = 7;
+const CACHE_VERSION = 8;
 const CACHE_NAME = `habitual-v${CACHE_VERSION}`;
 const STATIC_ASSETS = [
     '/',
