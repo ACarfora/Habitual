@@ -102,6 +102,38 @@ describe('the local test server', () => {
         }
     });
 
+    // Another site could point its own name at 127.0.0.1 and read the files through the browser.
+    test('answers only to its own address', async () => {
+        const { port } = new URL(dev.url);
+        for (const host of ['evil.example', `evil.example:${port}`, '127.0.0.1', '127.0.0.1:1', `localhost.evil.example:${port}`]) {
+            upstream.seen.length = 0;
+            for (const path of ['/', '/js/app.js', '/api/sessions']) {
+                const r = await raw(dev.url, path, { Host: host, Authorization: 'Bearer test-token' });
+                assert.equal(r.status, 403, `${host} ${path}`);
+                assert.equal(r.body, 'Forbidden');
+            }
+            assert.equal(upstream.seen.length, 0, 'nothing is passed on');
+        }
+        // No Host at all, which only HTTP/1.0 allows.
+        const { connect } = await import('node:net');
+        const answer = await new Promise((resolve, reject) => {
+            let text = '';
+            const socket = connect(Number(port), '127.0.0.1', () => socket.write('GET / HTTP/1.0\r\n\r\n'));
+            socket.on('data', d => { text += d; }).on('end', () => resolve(text)).on('error', reject);
+        });
+        assert.match(answer, /^HTTP\/1\.1 403 /);
+        for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `LOCALHOST:${port}`]) {
+            assert.equal((await raw(dev.url, '/', { Host: host })).status, 200, host);
+        }
+    });
+
+    // In `wrangler dev`, the l key switches to the live database and t opens a public address.
+    test('npm run dev stays local, with the keyboard shortcuts off', async () => {
+        const { scripts } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+        assert.match(scripts.dev, /^wrangler dev --local /);
+        assert.match(scripts.dev, / --show-interactive-dev-session=false( |$)/);
+    });
+
     test('only reads', async () => {
         const { request } = await import('node:http');
         const status = await new Promise(resolve => {

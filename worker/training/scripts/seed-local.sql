@@ -1,5 +1,6 @@
 -- Invented data for the local test server only (npm run seed:local, always --local).
 -- Dates are relative to now, so the newest sessions are always recent. Re-running replaces it all.
+-- NEVER run this with --remote: it starts by deleting everything, and would wipe the live data.
 DELETE FROM workouts; DELETE FROM exercise_templates; DELETE FROM activities; DELETE FROM daily_summary;
 DELETE FROM sleep_nights; DELETE FROM hrv_nights; DELETE FROM weights; DELETE FROM garmin_days; DELETE FROM sync_state;
 

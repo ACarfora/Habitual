@@ -68,6 +68,40 @@ describe('comparing each exercise with last time', () => {
         assert.equal(c.reps_total, 5);
     });
 
+    test('a session with only warm-ups of the lift is not "last time": look further back', async () => {
+        await save(lift('a', '2026-12-16T18:00:00Z', [[100, 5]]),
+            lift('t', '2026-12-22T18:00:00Z', [[80, 5]], 'Tuesday'),
+            lift('m', '2026-12-23T18:00:00Z', [[60, 5, 'warmup']]),
+            lift('b', '2026-12-30T18:00:00Z', [[102.5, 5]]));
+        const c = await compare('b');
+        assert.equal(c.first_time, false);
+        assert.equal(c.prev_date, '2026-12-16', 'the same title still comes before a more recent other day');
+        assert.equal(c.prev_top_kg, 100);
+        assert.equal(c.same_title, true);
+    });
+
+    test('on other days too, warm-up-only sessions are skipped', async () => {
+        await save(lift('a', '2026-12-21T18:00:00Z', [[95, 5]], 'Monday'), lift('t', '2026-12-29T18:00:00Z', [[60, 5, 'warmup']], 'Tuesday'),
+            lift('b', '2026-12-30T18:00:00Z', [[100, 5]], 'Wednesday Legs'));
+        const c = await compare('b');
+        assert.equal(c.prev_date, '2026-12-21');
+        assert.equal(c.same_title, false);
+    });
+
+    test('warm-ups in one row and working sets in another still count as done', async () => {
+        await save(workout({ id: 'a', start: '2026-12-23T18:00:00Z', title: 'Leg Day', exercises: [squat([[60, 5, 'warmup']]), squat([[100, 5]])] }),
+            lift('b', '2026-12-30T18:00:00Z', [[100, 5]]));
+        assert.equal((await compare('b')).prev_date, '2026-12-23');
+    });
+
+    test('only ever warmed up before: the first working sets are the first time', async () => {
+        await save(lift('a', '2026-12-23T18:00:00Z', [[60, 5, 'warmup']]), lift('b', '2026-12-30T18:00:00Z', [[100, 5]]));
+        const c = await compare('b');
+        assert.equal(c.first_time, true);
+        assert.equal(c.prev_date, null);
+        assert.equal(c.prev_top_kg, null);
+    });
+
     test('first time', async () => {
         await save(lift('b', '2026-12-30T18:00:00Z', [[100, 5]]));
         const c = await compare('b');
@@ -217,5 +251,12 @@ describe('comparing each exercise with last time', () => {
         const without = await rows(statements.slice(0, -1));
         assert.ok(all < 3_000, `detail read ${all} rows`);
         assert.ok(all - without <= 1_000, `the comparison read ${all - without} rows`);
+
+        // The dearest case: an exercise never done before looks through every earlier workout, twice.
+        await save(workout({ id: 'new', title: 'Monday', start: '2026-12-31T18:00:00Z', exercises: [{ template: 'NEVER01', sets: [[50, 5]] }] }));
+        const first = sessionDetail(w.DB, { workoutId: 'new', activityId: null });
+        const [{ results: [row], meta }] = await w.DB.batch(first.slice(-1));
+        assert.equal(row.first_time, 1);
+        assert.ok(meta.rows_read <= 10_000, `a first-time exercise read ${meta.rows_read} rows over 450 workouts`);
     });
 });

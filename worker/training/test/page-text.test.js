@@ -64,7 +64,8 @@ test('set', () => {
         [s({ weight_kg: 102.5, reps: 5, rpe: 8 }), 'weight_reps', '102.5×5 @8'],
         [s({ weight_kg: 102.5, reps: 5, rpe: 8.5 }), 'weight_reps', '102.5×5 @8.5'],
         [s({ weight_kg: 10, reps: 8 }), 'bodyweight_reps', '+10×8'],
-        [s({ weight_kg: 0, reps: 8 }), 'bodyweight_reps', '+0×8'],
+        [s({ weight_kg: 0, reps: 8 }), 'bodyweight_reps', '×8'],
+        [s({ weight_kg: null, reps: 8 }), 'bodyweight_reps', '×8'],
         [s({ weight_kg: 20, reps: 8 }), 'bodyweight_assisted_reps', '−20×8'],
         [s({ weight_kg: -20, reps: 8 }), 'bodyweight_assisted_reps', '−20×8'],
         [s({ reps: 12 }), 'reps_only', '×12'],
@@ -221,7 +222,7 @@ test('statusLines', () => {
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ garmin: { last_error: 'garmin_unavailable' } }) })), []);
     const hevy = `Hevy last updated at ${t.dateLabel(local(2026, 11, 30, 7, 7))}, 07:07`;
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ hevy: { last_error: 'hevy_unavailable' } }) })), [hevy]);
-    assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ hevy: { last_error: 'hevy_unavailable', last_success: null } }) })), []);
+    assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ hevy: { last_error: 'hevy_unavailable', last_success: null } }) })), ["Hevy hasn't updated yet"]);
     // All at once, in order.
     assert.deepEqual(plain(t.statusLines({ online: false, failed: true, savedAt: saved, status: status({ hevy: { last_error: 'hevy_unavailable' }, garmin: { last_error: 'garmin_key_rejected' } }) })),
         [key, `Offline · showing data from ${savedText}`, hevy]);
@@ -310,6 +311,20 @@ test('sessionTitle: the Hevy title, or the activity name', () => {
     assert.equal(t.sessionTitle(lift()), 'Strength A');
     assert.equal(t.sessionTitle({ kind: 'activity', title: null, activity_type: 'running' }), 'Running');
     assert.equal(t.sessionTitle({ kind: 'lift', title: '', activity_type: null }), 'Workout');
+});
+
+test('sessionWhen shows no time or length it does not have', () => {
+    assert.equal(t.sessionWhen(lift({ end_time: null, duration_s: null }), NOW), `Tue 1 Dec${D}13:54`);
+    assert.equal(t.sessionWhen(lift({ end_time: null }), NOW), `Tue 1 Dec${D}13:54 (36 min)`);
+    assert.equal(t.sessionWhen(lift({ duration_s: null }), NOW), `Tue 1 Dec${D}13:54–14:30`);
+    assert.equal(sp(t.listRow(lift({ duration_s: null }), NOW).summary), `Strength A${D}3 exercises${D}3,865 kg${D}avg HR 122`);
+});
+
+test('listRow: a lift from the last 24 hours is waiting for the watch, like its card', () => {
+    const at = hours => new Date(NOW - hours * 3_600_000).toISOString();
+    const summary = hours => sp(t.listRow(lift({ paired_id: null, avg_hr: null, start_time: at(hours + 1), end_time: at(hours) }), NOW).summary);
+    assert.equal(summary(23), `Strength A${D}36 min${D}3 exercises${D}3,865 kg${D}waiting for watch`);
+    assert.equal(summary(24), `Strength A${D}36 min${D}3 exercises${D}3,865 kg${D}no watch`);
 });
 
 test('volumeLine counts working sets of weighted lifts only', () => {

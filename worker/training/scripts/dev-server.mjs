@@ -91,7 +91,11 @@ export async function createDevServer({ root, target, port = 0, upstreamOverride
     if (!Object.hasOwn(WORKERS, target ?? '')) throw new Error('choose --worker local or --worker live');
     const upstream = upstreamOverride ?? WORKERS[target];
     const base = resolve(root);
+    // Only its own address: another site could point a name of its own at 127.0.0.1 and read the
+    // files here through the browser. The port is known once the server is listening.
+    const ownHosts = () => ['127.0.0.1', 'localhost'].map(name => `${name}:${server.address().port}`);
     const server = createServer((req, res) => {
+        if (!ownHosts().includes((req.headers.host ?? '').toLowerCase())) return reply(res, 403, 'Forbidden');
         const api = req.url === '/api' || req.url.startsWith('/api/') || req.url.startsWith('/api?');
         if (log) console.log(`${req.method} ${api ? req.url.split('?')[0] : req.url}`); // never headers or bodies
         (api ? passOn(req, res, upstream) : serveFile(req, res, base)).catch(() => {

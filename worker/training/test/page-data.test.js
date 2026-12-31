@@ -274,7 +274,7 @@ test('saved copy round-trips', () => {
     assert.ok(Math.abs(Date.parse(cache.saved_at) - Date.now()) < 5000);
     assert.deepEqual(cache.list, LIST);
     assert.deepEqual(cache.status, STATUS);
-    assert.deepEqual(cache.details, { 'h-abc-1': DETAIL });
+    assert.deepEqual(cache.details, { 'h-abc-1': { ...DETAIL, hr: null } }, 'heart-rate curves are left out until a page draws them');
     assert.deepEqual(cache.order, ['h-abc-1']);
 });
 
@@ -296,28 +296,21 @@ test('saved copy keeps at most 20 details, oldest out first', () => {
 });
 
 test('saved copy survives a full storage', () => {
-    const big = { ...DETAIL, hr: { samples: Array.from({ length: 400 }, (_, i) => [i * 10, 100 + (i % 60)]), complete: true } };
+    const big = { ...DETAIL, hr: null, exercises: Array(12).fill(DETAIL.exercises[0]) };
     const size = JSON.stringify(big).length;
-    const noHr = JSON.stringify({ ...big, hr: null }).length;
-    // Room for the token, the list and about three details with curves.
+    // Room for the token, the list and about three details.
     const storage = fakeStorage({ quota: TOKEN_KEY.length + TOKEN.length + CACHE_KEY.length + JSON.stringify(LIST).length + 3 * size + 400 });
     const { TrainingData } = page({ storage });
     TrainingData.cacheList(LIST);
     TrainingData.cacheDetail('h-w1', big);
     TrainingData.cacheDetail('h-w2', big);
     TrainingData.cacheDetail('h-w3', big);
-    // The fourth does not fit with curves: the curves go first, and every detail stays.
+    assert.deepEqual(plain(TrainingData.loadCache()).order, ['h-w1', 'h-w2', 'h-w3']);
+    // The fourth does not fit: the oldest goes.
     TrainingData.cacheDetail('h-w4', big);
-    let cache = plain(TrainingData.loadCache());
-    assert.deepEqual(cache.order, ['h-w1', 'h-w2', 'h-w3', 'h-w4']);
-    assert.ok(Object.values(cache.details).every(d => d.hr === null));
-    assert.deepEqual(cache.list, LIST);
-    // Fill until even details without curves no longer fit: the oldest go.
-    const room = Math.floor((3 * size) / noHr);
-    for (let i = 5; i <= room + 3; i++) TrainingData.cacheDetail(`h-w${i}`, big);
-    cache = plain(TrainingData.loadCache());
-    assert.equal(cache.order.at(-1), `h-w${room + 3}`);
-    assert.ok(!cache.order.includes('h-w1'));
+    const cache = plain(TrainingData.loadCache());
+    assert.deepEqual(cache.order, ['h-w2', 'h-w3', 'h-w4']);
+    assert.deepEqual(Object.keys(cache.details).sort(), ['h-w2', 'h-w3', 'h-w4']);
     assert.deepEqual(cache.list, LIST, 'the list is kept');
     // Something that cannot fit at all leaves the previous copy as it was.
     const before = storage.getItem(CACHE_KEY);
@@ -371,9 +364,13 @@ test('trends keep their own saved time', () => {
         saveOther();
         cache = plain(TrainingData.loadCache());
         assert.equal(cache.trends_saved_at, OLD, 'saving sessions does not make old trends look new');
-        assert.ok(recent(cache.saved_at));
+        assert.equal(cache.saved_at, OLD, 'one part saved does not make the rest look new');
         assert.deepEqual(cache.trends, TRENDS);
     }
+    TrainingData.markRead();
+    cache = plain(TrainingData.loadCache());
+    assert.ok(recent(cache.saved_at), 'everything was read');
+    assert.equal(cache.trends_saved_at, OLD);
 });
 
 test('a saved copy from before trends still loads, and damaged trends do not', () => {
@@ -437,6 +434,12 @@ test('the Worker address appears once and the module touches nothing else', asyn
     assert.equal(source.split(WORKER).length, 2);
     assert.ok(!/innerHTML|location\.|document\.|eval\(|new Function/.test(source));
     assert.match(source, /^'use strict';|^\s*'use strict';/m);
+});
+
+test('marking a full read never creates a saved copy', () => {
+    const { TrainingData, localStorage } = page();
+    TrainingData.markRead();
+    assert.equal(localStorage.getItem(CACHE_KEY), null);
 });
 
 test('nothing is saved once the token is gone', () => {

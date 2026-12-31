@@ -249,15 +249,15 @@ const TrainingData = (() => {
 
     const isQuotaError = e => e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22);
 
-    // Writes the copy. When storage is full: drop heart-rate curves, then the oldest details,
-    // then give up, leaving what was there before. `stamp` names the saved time to update: trends
-    // keep their own, so saving one part never makes the other look newer than it is.
-    function save(cache, stamp = 'saved_at') {
+    // Writes the copy. When storage is full: drop the oldest details, then give up, leaving what was
+    // there before. `stamp` names the saved time to update, if any: `saved_at` is when everything was
+    // last read (markRead) and trends keep their own, so saving one part never makes the rest look new.
+    function save(cache, stamp) {
         // Once the token is gone (Forget, or refused), a reply still arriving must not bring the copy back.
         if (!getToken()) return 'no token';
         const attempt = () => {
             try {
-                cache[stamp] = new Date().toISOString();
+                if (stamp) cache[stamp] = new Date().toISOString();
                 localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
                 return 'saved';
             } catch (e) {
@@ -265,9 +265,6 @@ const TrainingData = (() => {
             }
         };
         let outcome = attempt();
-        if (outcome !== 'full') return;
-        for (const key of cache.order) cache.details[key] = { ...cache.details[key], hr: null };
-        outcome = attempt();
         while (outcome === 'full' && cache.order.length) {
             delete cache.details[cache.order.shift()];
             outcome = attempt();
@@ -297,10 +294,16 @@ const TrainingData = (() => {
     function cacheDetail(sessionId, detail) {
         if (!id(sessionId)) return;
         const cache = loadCache() ?? emptyCache();
-        cache.details[sessionId] = detail;
+        cache.details[sessionId] = { ...detail, hr: null }; // no page draws the heart-rate curve yet
         cache.order = cache.order.filter(key => key !== sessionId).concat(sessionId);
         while (cache.order.length > MAX_DETAILS) delete cache.details[cache.order.shift()];
         save(cache);
+    }
+
+    // Status, sessions and the newest session were all just read.
+    function markRead() {
+        const cache = loadCache();
+        if (cache) save(cache, 'saved_at');
     }
 
     return {
@@ -318,5 +321,6 @@ const TrainingData = (() => {
         cacheStatus,
         cacheDetail,
         cacheTrends,
+        markRead,
     };
 })();

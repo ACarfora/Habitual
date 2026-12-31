@@ -658,6 +658,106 @@ test('a rejected Garmin key says Garmin data is unavailable, not that there was 
     }
 });
 
+test('coming back to the app keeps the refused message until a new token is given', async () => {
+    const { Training, $ } = opened(worker({ code: 401 }));
+    const refused = 'That token was refused. Paste the current one.';
+    Training.show();
+    await settle();
+    Training.resume();
+    assert.equal($('training-token-message').textContent, refused);
+    Training.show();
+    assert.equal($('training-token-message').textContent, refused);
+    // Forgetting afterwards is the user's own doing, not a refusal.
+    $('training-token-input').value = TOKEN;
+    $('training-token').dispatch('submit', { preventDefault() {} });
+    $('training-forget').click();
+    assert.equal($('training-token-message').textContent, '');
+    Training.resume();
+    assert.equal($('training-token-message').textContent, '');
+});
+
+test('after Forget, nothing of the old status is left for the next token', async () => {
+    let server = worker({ ...paired(), sync: { started: false } });
+    const { Training, $ } = opened(request => server(request));
+    Training.show();
+    await settle();
+    $('training-refresh').click();
+    await settle();
+    assert.match($('training-footer-text').textContent, /Checked/);
+    $('training-forget').click();
+    assert.equal($('training-footer-text').textContent, '');
+    server = () => ({ status: 500, body: {} });
+    $('training-token-input').value = TOKEN;
+    $('training-token').dispatch('submit', { preventDefault() {} });
+    await settle();
+    assert.equal($('training-footer-text').textContent, '');
+    assert.equal($('training-status').textContent, "Couldn't reach the training service.");
+});
+
+test('a saved copy that cannot be drawn shows the fixed error line, and the page still loads', async () => {
+    const { Training, TrainingData, $ } = opened(worker(paired()));
+    const loadCache = TrainingData.loadCache;
+    TrainingData.loadCache = () => { throw new Error('upstream secret text'); };
+    assert.doesNotThrow(() => Training.show());
+    assert.equal($('training-status').textContent, 'Something went wrong showing your training');
+    TrainingData.loadCache = loadCache;
+    await settle();
+    assert.match($('training-session').textContent, /Squat/);
+    assert.equal($('training-status').textContent, '');
+});
+
+test('an exception while opening a session or showing more shows the fixed error line', async () => {
+    const newest = liftDetail({ session: { id: 'h-a', title: 'Newest' } });
+    const earlier = liftDetail({ session: { id: 'h-b', title: 'Earlier' } });
+    const base = worker({ sessions: [newest.session, earlier.session], details: { 'h-a': newest, 'h-b': earlier } });
+    // One more page to ask for.
+    const server = request => {
+        const reply = base(request);
+        return new URL(request.url).pathname === '/sessions' ? { ...reply, body: { ...reply.body, next: '2026-12-01T00:00:00.000Z~h-b' } } : reply;
+    };
+    for (const [method, press] of [['fetchSession', 'Earlier'], ['fetchSessions', 'Show more']]) {
+        const { Training, TrainingData, $, buttons } = opened(server);
+        Training.show();
+        await settle();
+        TrainingData[method] = () => { throw new Error('upstream secret text'); };
+        buttons('training-list').find(b => b.textContent.includes(press)).click();
+        await settle();
+        assert.equal($('training-status').textContent, 'Something went wrong showing your training', press);
+    }
+});
+
+test('Back to latest reads again when the newest session never loaded', async () => {
+    const newest = liftDetail({ session: { id: 'h-a', title: 'Newest' } });
+    const earlier = liftDetail({ session: { id: 'h-b', title: 'Earlier' } });
+    const details = { 'h-b': earlier };
+    const { Training, $, buttons } = opened(worker({ sessions: [newest.session, earlier.session], details }));
+    Training.show();
+    await settle();
+    buttons('training-list').find(b => b.textContent.includes('Earlier')).click();
+    await settle();
+    details['h-a'] = newest;
+    buttons('training-session').find(b => b.textContent.includes('Back to latest')).click();
+    await settle();
+    assert.match($('training-session').textContent, /^Newest/);
+});
+
+test('"showing data from" is the last time everything was read, not a part of it', async () => {
+    const first = opened(worker(paired()));
+    first.Training.show();
+    await settle();
+    const cache = JSON.parse(first.storage.getItem('habitual_training_cache'));
+    assert.equal(cache.saved_at, new Date(NOW).toISOString());
+    cache.saved_at = new Date(2026, 11, 13, 8, 5).toISOString();
+    first.storage.setItem('habitual_training_cache', JSON.stringify(cache));
+    // The list still answers; the status does not.
+    const base = worker(paired());
+    const partial = r => (new URL(r.url).pathname === '/status' ? { status: 500, body: {} } : base(r));
+    const { Training, $ } = opened(partial, { storage: first.storage });
+    Training.show();
+    await settle();
+    assert.match($('training-status').textContent, /showing data from Sun 13 Dec, 08:05/);
+});
+
 // ---- Loading the Week and Lifts tabs ----
 
 const both = $ => [$('training-week').textContent, $('training-lifts').textContent];

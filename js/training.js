@@ -103,7 +103,7 @@ const Training = (() => {
         const w = s.weight_kg;
         let body;
         if (templateType === 'bodyweight_reps' && s.reps != null) {
-            body = `+${plainNumber(w ?? 0)}×${s.reps}`;
+            body = w ? `+${plainNumber(w)}×${s.reps}` : `×${s.reps}`;
         } else if (templateType === 'bodyweight_assisted_reps' && s.reps != null) {
             body = `${MINUS}${plainNumber(Math.abs(w ?? 0))}×${s.reps}`;
         } else if (templateType === 'reps_only' && s.reps != null) {
@@ -210,7 +210,7 @@ const Training = (() => {
         if (!online && savedAt) lines.push(`Offline · showing data from ${whenLabel(savedAt)}`);
         else if (failed && online && savedAt) lines.push(`Couldn't reach the training service · showing data from ${whenLabel(savedAt)}`);
         if (failed && !savedAt) lines.push("Couldn't reach the training service.");
-        if (hevy && hevy.last_error && hevy.last_success) lines.push(`Hevy last updated at ${whenLabel(hevy.last_success)}`);
+        if (hevy && hevy.last_error) lines.push(hevy.last_success ? `Hevy last updated at ${whenLabel(hevy.last_success)}` : "Hevy hasn't updated yet");
         return lines;
     }
 
@@ -284,7 +284,9 @@ const Training = (() => {
     }
 
     function sessionWhen(session, now = Date.now()) {
-        return `${dateLabel(session.start_time, now)}${SEP}${timeLabel(session.start_time)}–${timeLabel(session.end_time)} (${duration(session.duration_s)})`;
+        const end = session.end_time ? `–${timeLabel(session.end_time)}` : '';
+        const length = session.duration_s != null ? ` (${duration(session.duration_s)})` : '';
+        return `${dateLabel(session.start_time, now)}${SEP}${timeLabel(session.start_time)}${end}${length}`;
     }
 
     // Volume counts working sets of weighted lifts only (a timed warm-up is not part of it).
@@ -304,11 +306,11 @@ const Training = (() => {
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
     function listRow(session, now = Date.now()) {
-        const parts = [duration(session.duration_s)];
+        const parts = [session.duration_s != null ? duration(session.duration_s) : null];
         if (session.kind === 'lift') {
             if (session.exercise_count) parts.push(plural(session.exercise_count, 'exercise'));
             if (session.volume_kg) parts.push(kg(session.volume_kg));
-            parts.push(session.paired_id === null ? 'no watch' : null);
+            if (session.paired_id === null) parts.push(waiting(session.end_time, now) ? 'waiting for watch' : 'no watch');
         } else if (session.distance_m != null) {
             parts.push(distance(session.distance_m));
         }
@@ -434,6 +436,7 @@ const Training = (() => {
     let trends = null; // the weekly view and lift list last drawn
     let trendsSavedAt = null; // when they were read, shown when they can't be read again
     let otherLiftsOpen = false;
+    let tokenRefused = false; // the last token was refused: say so until a new one is saved
 
     function el(tag, className, content) {
         const node = document.createElement(tag);
@@ -502,8 +505,9 @@ const Training = (() => {
         $('training-refresh').addEventListener('click', refreshNow);
         TrainingData.onUnauthorized(() => {
             generation += 1;
+            tokenRefused = true;
             clearView();
-            renderTokenBox(true);
+            renderTokenBox(tokenRefused);
         });
         if (typeof window !== 'undefined' && window.addEventListener) {
             window.addEventListener('online', () => showStatus());
@@ -513,6 +517,8 @@ const Training = (() => {
     }
 
     function clearView() {
+        status = null;
+        checkedAt = null;
         latest = null;
         shownId = null;
         list = [];
@@ -545,6 +551,7 @@ const Training = (() => {
             return;
         }
         input.value = '';
+        tokenRefused = false;
         show();
     }
 
@@ -557,6 +564,7 @@ const Training = (() => {
         } catch {
             // nothing more to forget
         }
+        tokenRefused = false;
         clearView();
         renderTokenBox(false);
     }
@@ -685,11 +693,19 @@ const Training = (() => {
     }
 
     function backToLatest() {
-        if (latest) renderSession(latest.detail, latest.session, { isLatest: true });
-        else load();
+        if (latest) {
+            renderSession(latest.detail, latest.session, { isLatest: true });
+            return;
+        }
+        // The newest session never loaded: try again.
+        shownId = null;
+        $('training-session').replaceChildren(note('Loading…'));
+        load(++generation);
     }
 
-    async function openSession(session) {
+    const openSession = session => run(generation, () => readSession(session));
+
+    async function readSession(session) {
         const cached = (TrainingData.loadCache() || { details: {} }).details[session.id];
         if (cached) {
             renderSession(cached, session, { isLatest: false });
@@ -749,7 +765,9 @@ const Training = (() => {
         if (rows.length > listShown || next) root.append(button('training-more', 'Show more', showMore));
     }
 
-    async function showMore() {
+    const showMore = () => run(generation, readMore);
+
+    async function readMore() {
         listShown += LIST_STEP;
         if (list.filter(s => s.id !== shownId).length >= listShown || !next) {
             drawList();
@@ -942,6 +960,8 @@ const Training = (() => {
             if (TrainingData.getToken() !== token) return { stale: true };
             if (detailReply.ok) TrainingData.cacheDetail(first.id, detailReply.data);
         }
+        const failed = !statusReply.ok || !listReply.ok || Boolean(detailReply && !detailReply.ok);
+        if (!failed) TrainingData.markRead();
         if (!current(gen)) return { stale: true };
 
         if (statusReply.ok) status = statusReply.data;
@@ -959,7 +979,6 @@ const Training = (() => {
             }
             drawList();
         }
-        const failed = !statusReply.ok || !listReply.ok || Boolean(detailReply && !detailReply.ok);
         // Nothing to show and nothing coming: clear 'Loading…' and let the status line explain.
         if (failed && !latest && shownId === null) $('training-session').replaceChildren();
         showStatus({ failed });
@@ -976,11 +995,15 @@ const Training = (() => {
         await read(gen);
     }
 
+    function showError() {
+        renderStatus(['Something went wrong showing your training'], null, $('training-footer-text').textContent);
+    }
+
     async function run(gen, work) {
         try {
             await work();
         } catch {
-            if (current(gen)) renderStatus(['Something went wrong showing your training'], null, $('training-footer-text').textContent);
+            if (current(gen)) showError();
         }
     }
 
@@ -1016,18 +1039,23 @@ const Training = (() => {
         setUp();
         const gen = ++generation;
         if (!TrainingData.getToken()) {
-            renderTokenBox(false);
+            renderTokenBox(tokenRefused);
             return;
         }
         $('training-token').classList.add('hidden');
         $('training-main').classList.remove('hidden');
         $('training-refresh').classList.remove('hidden');
-        if (!renderCache()) {
-            $('training-session').replaceChildren(note('Loading…'));
-            updateRefreshButton();
+        // A saved copy that can't be drawn must not stop the Worker being asked.
+        try {
+            if (!renderCache()) {
+                $('training-session').replaceChildren(note('Loading…'));
+                updateRefreshButton();
+            }
+            if (trends) drawTrends({ fresh: isOnline() });
+            else trendsNote('Loading…');
+        } catch {
+            showError();
         }
-        if (trends) drawTrends({ fresh: isOnline() });
-        else trendsNote('Loading…');
         load(gen);
     }
 
