@@ -438,7 +438,7 @@ body {
     padding: 6px 14px;
     border: none;
     background: transparent;
-    color: var(--outline-variant);
+    color: var(--on-surface-variant);
     cursor: pointer;
     border-radius: 4px;
     transition: background-color 0.7s ease, color 0.7s ease;
@@ -1294,10 +1294,6 @@ body.dark .film-grain {
     font-size: 0.75rem;
 }
 
-.training-tab:not(.active) {
-    color: var(--on-surface-variant);
-}
-
 .training-status {
     background: var(--surface-container-low);
     border-radius: 8px;
@@ -1459,44 +1455,23 @@ body.dark .film-grain {
     color: var(--primary-dim);
 }
 
-/* This week beside last week */
-.training-table-card {
-    border: 1px solid var(--surface-container-high);
-    border-radius: 8px;
-    overflow: hidden;
-    margin-bottom: 16px;
-    transition: border-color 0.7s ease;
-}
-
-.training-table-title {
-    background: var(--surface-container-low);
-    padding: 14px 16px;
-    font-family: var(--font-headline);
-    font-size: 0.8125rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--on-background);
-    transition: background-color 0.7s ease, color 0.7s ease;
-}
-
+/* This week beside last week, on the same card as the other tabs */
 .training-table {
     width: 100%;
     table-layout: fixed;
     border-collapse: collapse;
-    background: var(--surface-container-lowest);
     font-size: 0.8125rem;
     line-height: 1.5;
     color: var(--on-background);
     font-variant-numeric: tabular-nums;
-    transition: background-color 0.7s ease, color 0.7s ease;
+    transition: color 0.7s ease;
 }
 
 .training-table th,
 .training-table td {
     position: relative;
     width: 32%;
-    padding: 10px 8px;
+    padding: 10px 8px 10px 0;
     border-top: 1px solid var(--surface-container-high);
     text-align: left;
     vertical-align: top;
@@ -1507,7 +1482,21 @@ body.dark .film-grain {
 .training-table th:first-child,
 .training-table td:first-child {
     width: 36%;
-    padding-left: 16px;
+}
+
+.training-table th:last-child,
+.training-table td:last-child {
+    padding-right: 0;
+}
+
+.training-table thead th,
+.training-table thead td {
+    padding-top: 0;
+    border-top: none;
+}
+
+.training-table tbody tr:last-child > * {
+    padding-bottom: 0;
 }
 
 .training-table th {
@@ -1517,12 +1506,12 @@ body.dark .film-grain {
 /* Lift names are longer than the results beside them */
 .training-lift-table th:first-child,
 .training-lift-table td:first-child {
-    width: 46%;
+    width: 44%;
 }
 
 .training-lift-table th,
 .training-lift-table td {
-    width: 27%;
+    width: 28%;
 }
 
 .training-table-range {
@@ -1558,7 +1547,6 @@ body.dark .film-grain {
 
 .training-rows {
     list-style: none;
-    border: 1px solid var(--surface-container-high);
     border-radius: 8px;
     overflow: hidden;
 }
@@ -1574,8 +1562,8 @@ body.dark .film-grain {
     gap: 0 12px;
     width: 100%;
     text-align: left;
-    padding: 12px 16px;
-    background: var(--surface-container-lowest);
+    padding: 12px 20px;
+    background: var(--surface-container-low);
     border: none;
     font-family: var(--font-body);
     font-size: 0.75rem;
@@ -1586,7 +1574,12 @@ body.dark .film-grain {
 }
 
 .training-row:hover {
-    background: var(--surface-container-low);
+    background: var(--surface-container);
+}
+
+/* Inside the row: the list clips anything drawn around it */
+.training-row:focus-visible {
+    outline-offset: -2px;
 }
 
 .training-row-date {
@@ -1627,6 +1620,7 @@ body.dark .film-grain {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
+    align-items: baseline;
     gap: 8px 16px;
     margin-top: 32px;
     padding-top: 16px;
@@ -1704,5 +1698,10 @@ body.dark .film-grain {
 @media (min-width: 768px) {
     .training-card {
         padding: 24px 28px;
+    }
+
+    .training-row {
+        padding-left: 28px;
+        padding-right: 28px;
     }
 }

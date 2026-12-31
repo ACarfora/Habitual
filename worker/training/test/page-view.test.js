@@ -362,6 +362,18 @@ test('the Lifts tab: five main lifts in order, each with its set, 1RM and date',
     assert.deepEqual(bench, ['Bench Press (Barbell)', 'Not done yet']);
 });
 
+test('all three tabs use the same card and title', () => {
+    const { Training, $ } = page();
+    Training.renderSession(liftDetail(), liftDetail().session, { isLatest: true, status: STATUS() });
+    Training.renderLifts(TRENDS().lifts);
+    Training.renderWeek(TRENDS().week, TRENDS().lifts);
+    const sections = id => $(id).all().filter(n => n.tagName === 'SECTION');
+    for (const [id, count] of [['training-session', 2], ['training-lifts', 1], ['training-week', 2]]) {
+        assert.deepEqual(sections(id).map(n => n.className), Array(count).fill('training-card'), id);
+    }
+    for (const card of sections('training-week')) assert.ok(card.children[0].classList.contains('training-card-title'));
+});
+
 test('the Lifts tab says what it shows, once, above the first lift', () => {
     const { Training, $ } = page();
     const intro = 'Latest lifts and estimated 1 rep maxes';

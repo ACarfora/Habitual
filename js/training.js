@@ -829,8 +829,8 @@ const Training = (() => {
 
     // A titled table with this week beside last week. Each row is [name, cell, cell].
     function weekTable(id, title, columns, rows, className = '') {
-        const card = el('section', 'training-table-card');
-        const heading = el('h3', 'training-table-title', title);
+        const card = el('section', 'training-card');
+        const heading = el('h3', 'training-card-title', title);
         heading.id = id;
         const table = el('table', `training-table ${className}`);
         table.setAttribute('aria-labelledby', id);
