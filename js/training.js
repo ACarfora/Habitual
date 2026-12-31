@@ -210,7 +210,7 @@ const Training = (() => {
         if (!online && savedAt) lines.push(`Offline · showing data from ${whenLabel(savedAt)}`);
         else if (failed && online && savedAt) lines.push(`Couldn't reach the training service · showing data from ${whenLabel(savedAt)}`);
         if (failed && !savedAt) lines.push("Couldn't reach the training service.");
-        if (hevy && hevy.last_error && hevy.last_success) lines.push(`Hevy hasn't updated since ${whenLabel(hevy.last_success)}`);
+        if (hevy && hevy.last_error && hevy.last_success) lines.push(`Hevy last updated at ${whenLabel(hevy.last_success)}`);
         return lines;
     }
 

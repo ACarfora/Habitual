@@ -219,7 +219,7 @@ test('statusLines', () => {
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ garmin: { last_error: 'garmin_key_rejected' } }) })), [key]);
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ garmin: { cooldown_reason: 'garmin_key_rejected' } }) })), [key]);
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ garmin: { last_error: 'garmin_unavailable' } }) })), []);
-    const hevy = `Hevy hasn't updated since ${t.dateLabel(local(2026, 11, 30, 7, 7))}, 07:07`;
+    const hevy = `Hevy last updated at ${t.dateLabel(local(2026, 11, 30, 7, 7))}, 07:07`;
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ hevy: { last_error: 'hevy_unavailable' } }) })), [hevy]);
     assert.deepEqual(plain(t.statusLines({ online: true, failed: false, savedAt: null, status: status({ hevy: { last_error: 'hevy_unavailable', last_success: null } }) })), []);
     // All at once, in order.
