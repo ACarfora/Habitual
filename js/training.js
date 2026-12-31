@@ -320,6 +320,7 @@ const Training = (() => {
     // ---- Week tab ----
 
     const DASH = '–';
+    const NOT_DONE = 'Not done';
     const londonTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
 
     // 'Mon 28 – Wed 30 Dec', 'Mon 30 Nov – Tue 1 Dec', or one day on a Monday. No years: the
@@ -327,10 +328,10 @@ const Training = (() => {
     function dayRange(from, to) {
         const day = (value, withMonth) => {
             const p = dateParts(value);
-            return `${DAYS[p.weekday].slice(0, 3)} ${p.day}${withMonth ? ` ${MONTHS[p.month].slice(0, 3)}` : ''}`;
+            return together(`${DAYS[p.weekday].slice(0, 3)} ${p.day}${withMonth ? ` ${MONTHS[p.month].slice(0, 3)}` : ''}`);
         };
         if (from === to) return day(to, true);
-        return `${day(from, dateParts(from).month !== dateParts(to).month)} – ${day(to, true)}`;
+        return `${day(from, dateParts(from).month !== dateParts(to).month)}${NBSP}– ${day(to, true)}`;
     }
 
     // Weeks and the cutoff are London's, straight from the reply, whatever the device's clock says.
@@ -338,7 +339,7 @@ const Training = (() => {
         const days = dayRange(range.from, range.to);
         return which === 'this'
             ? { label: 'This week', range: days }
-            : { label: 'Last week', range: `${days}, to ${londonTime.format(new Date(range.until))}` };
+            : { label: 'Last week', range: `${days}, ${together(`to ${londonTime.format(new Date(range.until))}`)}` };
     }
 
     // Averages are whole numbers, as on the Session tab. The number of weigh-ins follows the weight.
@@ -358,7 +359,7 @@ const Training = (() => {
     function liftRows(week, mainLifts) {
         const cell = (range, lift) => {
             const c = range.compare.find(row => row.template_id === lift.template_id);
-            if (!c) return { text: 'Not done', spoken: 'not done' };
+            if (!c) return { text: NOT_DONE, spoken: 'not done' };
             return change(c) ?? { text: DASH, spoken: 'nothing to compare with' };
         };
         return mainLifts.map(lift => ({ name: lift.title, this: cell(week.this, lift), last: cell(week.last, lift) }));
@@ -430,11 +431,23 @@ const Training = (() => {
     let lastAskedAt = null; // when this page last asked the Worker to check Hevy and Garmin (memory only)
     let checkedAt = null; // set when the Worker had already just checked, for the footer
     let refreshing = false;
+    let trends = null; // the weekly view and lift list last drawn
+    let trendsSavedAt = null; // when they were read, shown when they can't be read again
+    let otherLiftsOpen = false;
 
     function el(tag, className, content) {
         const node = document.createElement(tag);
         if (className) node.className = className;
         if (content != null) node.textContent = content;
+        return node;
+    }
+
+    // Short text for the eye, with the full wording read aloud in its place.
+    function readAs(className, visibleText, spoken) {
+        const node = el('span', className);
+        const visible = el('span', null, visibleText);
+        visible.setAttribute('aria-hidden', 'true');
+        node.append(visible, el('span', 'visually-hidden', spoken));
         return node;
     }
 
@@ -506,6 +519,11 @@ const Training = (() => {
         next = null;
         $('training-session').replaceChildren();
         $('training-list').replaceChildren();
+        trends = null;
+        trendsSavedAt = null;
+        otherLiftsOpen = false;
+        $('training-week').replaceChildren();
+        $('training-lifts').replaceChildren();
         renderStatus([], null, '');
     }
 
@@ -585,13 +603,7 @@ const Training = (() => {
         const title = el('h4', 'training-exercise-title');
         title.append(el('span', 'training-exercise-name', exercise.title || 'Exercise'));
         const change = text.compare(exercise.compare);
-        if (change) {
-            const compared = el('span', 'training-compare');
-            const visible = el('span', null, change.text);
-            visible.setAttribute('aria-hidden', 'true');
-            compared.append(visible, el('span', 'visually-hidden', change.spoken));
-            title.append(' ', compared);
-        }
+        if (change) title.append(' ', readAs('training-compare', change.text, change.spoken));
         block.append(title);
         const lines = text.setLines(exercise.sets, exercise.type);
         if (lines.warmup) block.append(el('p', 'training-sets training-warmups', lines.warmup));
@@ -757,6 +769,112 @@ const Training = (() => {
         }
     }
 
+    // ---- Week tab ----
+
+    // A titled table with this week beside last week. Each row is [name, cell, cell].
+    function weekTable(id, title, columns, rows, className = '') {
+        const card = el('section', 'training-table-card');
+        const heading = el('h3', 'training-table-title', title);
+        heading.id = id;
+        const table = el('table', `training-table ${className}`);
+        table.setAttribute('aria-labelledby', id);
+        const head = el('tr');
+        head.append(el('td'), ...columns.map(({ label, range }) => {
+            const cell = el('th', null, label);
+            cell.setAttribute('scope', 'col');
+            if (range) cell.append(el('span', 'training-table-range', range));
+            return cell;
+        }));
+        const thead = el('thead');
+        thead.append(head);
+        const tbody = el('tbody');
+        for (const [name, ...cells] of rows) {
+            const row = el('tr');
+            const label = el('th', null, name);
+            label.setAttribute('scope', 'row');
+            row.append(label, ...cells.map(content => {
+                const cell = el('td');
+                cell.append(content);
+                return cell;
+            }));
+            tbody.append(row);
+        }
+        table.append(thead, tbody);
+        card.append(heading, table);
+        return card;
+    }
+
+    const savedNote = savedAt => (savedAt ? [note(`Saved ${whenLabel(savedAt)}`)] : []);
+
+    // `lifts` gives the main lifts their current Hevy names; `savedAt` marks figures that couldn't
+    // be read again.
+    function renderWeek(week, lifts = [], savedAt = null) {
+        const figure = value => (value === DASH ? readAs('training-quiet', DASH, 'no data') : value);
+        const outcome = ({ text: short, spoken }) => readAs(short === NOT_DONE || short === DASH ? 'training-quiet' : null, short, spoken);
+        $('training-week').replaceChildren(
+            ...savedNote(savedAt),
+            weekTable('training-week-figures', 'Week on week', [weekHeading('this', week.this), weekHeading('last', week.last)],
+                weekRows(week).map(row => [row.label, figure(row.this), figure(row.last)])),
+            weekTable('training-week-lifts', 'Lift comparison', [{ label: 'This week' }, { label: 'Last week' }],
+                liftRows(week, pickLifts(lifts).main).map(row => [row.name, outcome(row.this), outcome(row.last)]),
+                'training-lift-table'),
+        );
+    }
+
+    // ---- Lifts tab ----
+
+    function renderLifts(lifts, savedAt = null) {
+        const root = $('training-lifts');
+        const { main, other } = pickLifts(lifts);
+        const card = el('section', 'training-card');
+        for (const lift of main) {
+            const line = liftLine(lift);
+            const block = el('div', 'training-lift');
+            block.append(el('h3', 'training-exercise-title', line.name));
+            for (const figure of [line.set, line.e1rm, line.date]) if (figure) block.append(el('p', 'training-sets', figure));
+            card.append(block);
+        }
+        const hadFocus = document.activeElement !== null && document.activeElement === $('training-other-toggle');
+        root.replaceChildren(...savedNote(savedAt), card);
+        if (!other.length) return;
+
+        // The rest are one line each: there can be dozens.
+        const rest = el('div', 'training-other');
+        rest.id = 'training-other';
+        for (const lift of other) {
+            const line = liftLine(lift);
+            const block = el('div', 'training-other-lift');
+            block.append(el('h3', 'training-exercise-title', line.name),
+                el('p', 'training-sets', [line.set, line.e1rm, line.date].filter(Boolean).join(SEP)));
+            rest.append(block);
+        }
+        const toggle = button('training-button', '', () => {
+            otherLiftsOpen = !otherLiftsOpen;
+            showOther();
+        });
+        toggle.id = 'training-other-toggle';
+        toggle.setAttribute('aria-controls', 'training-other');
+        const showOther = () => {
+            toggle.textContent = otherLiftsOpen ? 'Hide other lifts' : 'Show other lifts';
+            toggle.setAttribute('aria-expanded', String(otherLiftsOpen));
+            rest.classList.toggle('hidden', !otherLiftsOpen);
+        };
+        showOther();
+        card.append(toggle, rest);
+        if (hadFocus) toggle.focus();
+    }
+
+    // Both tabs from the figures in hand, dated when they are not fresh.
+    function drawTrends({ fresh }) {
+        const savedAt = fresh ? null : trendsSavedAt;
+        renderWeek(trends.week, trends.lifts, savedAt);
+        renderLifts(trends.lifts, savedAt);
+    }
+
+    function trendsNote(message) {
+        for (const id of ['training-week', 'training-lifts']) $(id).replaceChildren(note(message));
+    }
+
     // ---- Loading ----
 
     // A reply is drawn only if it belongs to the latest opening and the view is on screen.
@@ -773,14 +891,42 @@ const Training = (() => {
             if (first && cache.details[first.id]) renderSession(cache.details[first.id], first, { isLatest: true });
             drawList();
         }
+        if (cache.trends) {
+            trends = cache.trends;
+            trendsSavedAt = cache.trends_saved_at;
+        }
         showStatus();
         return Boolean(cache.list);
+    }
+
+    // The Week and Lifts tabs load beside the sessions: a slow or failed read here never holds up
+    // or changes the Session tab, so nothing is thrown.
+    async function readTrends(gen, token) {
+        let drawn = false;
+        try {
+            const reply = await TrainingData.fetchTrends();
+            if (reply.reason === 'unauthorized' || TrainingData.getToken() !== token) return;
+            if (reply.ok) TrainingData.cacheTrends(reply.data);
+            if (!current(gen)) return;
+            if (reply.ok) {
+                trends = reply.data;
+                trendsSavedAt = new Date().toISOString();
+            }
+            if (trends) {
+                drawTrends({ fresh: reply.ok });
+                drawn = true;
+            }
+        } catch {
+            // the note below says so
+        }
+        if (!drawn && current(gen)) trendsNote("Couldn't load this right now.");
     }
 
     // Reads status, the list and the newest session; saves each, and draws them if still current.
     // Returns the sessions read (or null), or { unauthorized } / { stale }.
     async function read(gen) {
         const token = TrainingData.getToken();
+        const trendsRead = readTrends(gen, token);
         const [statusReply, listReply] = await Promise.all([TrainingData.fetchStatus(), TrainingData.fetchSessions()]);
         if (statusReply.reason === 'unauthorized' || listReply.reason === 'unauthorized') return { unauthorized: true };
         if (TrainingData.getToken() !== token) return { stale: true }; // forgotten or replaced while reading
@@ -816,6 +962,7 @@ const Training = (() => {
         // Nothing to show and nothing coming: clear 'Loading…' and let the status line explain.
         if (failed && !latest && shownId === null) $('training-session').replaceChildren();
         showStatus({ failed });
+        await trendsRead; // so a second read never overlaps this one
         return { sessions };
     }
 
@@ -878,6 +1025,8 @@ const Training = (() => {
             $('training-session').replaceChildren(note('Loading…'));
             updateRefreshButton();
         }
+        if (trends) drawTrends({ fresh: isOnline() });
+        else trendsNote('Loading…');
         load(gen);
     }
 
@@ -891,5 +1040,5 @@ const Training = (() => {
         load(++generation);
     }
 
-    return { text, show, resume, renderSession, renderList, renderTokenBox, renderStatus };
+    return { text, show, resume, renderSession, renderList, renderWeek, renderLifts, renderTokenBox, renderStatus };
 })();

@@ -354,21 +354,23 @@ const WEEK = (over = {}) => ({
 const LAST = (over = {}) => WEEK({ from: '2026-12-21', to: '2026-12-23', until: '2026-12-23T15:00:00.000Z', ...over });
 
 test('weekHeading: the range under each column, last week up to the same time', () => {
-    const heading = (name, range) => plain(t.weekHeading(name, range));
+    const heading = (name, range) => { const h = plain(t.weekHeading(name, range)); return { ...h, range: sp(h.range) }; };
     assert.deepEqual(heading('this', WEEK()), { label: 'This week', range: 'Mon 28 – Wed 30 Dec' });
     assert.deepEqual(heading('last', LAST()), { label: 'Last week', range: 'Mon 21 – Wed 23 Dec, to 15:00' });
     assert.equal(heading('this', WEEK({ to: '2026-12-28' })).range, 'Mon 28 Dec', 'a Monday is a single day');
     assert.equal(heading('last', LAST({ to: '2026-12-21' })).range, 'Mon 21 Dec, to 15:00');
     assert.equal(heading('this', WEEK({ from: '2026-11-30', to: '2026-12-01' })).range, 'Mon 30 Nov – Tue 1 Dec');
     assert.equal(heading('this', WEEK({ to: '2027-01-02' })).range, 'Mon 28 Dec – Sat 2 Jan', 'no years, even across New Year');
+    // On a phone the range wraps between the two days and before the time, never inside a date.
+    assert.deepEqual(t.weekHeading('last', LAST()).range.split(' '), ['Mon\u00a021\u00a0–', 'Wed\u00a023\u00a0Dec,', 'to\u00a015:00']);
 });
 
 test("weekHeading uses the reply's London dates and London time, not the device clock", () => {
     // Sunday 23:30 in London is already Monday in Auckland and still afternoon in Los Angeles.
-    assert.equal(t.weekHeading('last', LAST({ to: '2026-12-27', until: '2026-12-27T23:30:00.000Z' })).range, 'Mon 21 – Sun 27 Dec, to 23:30');
+    assert.equal(sp(t.weekHeading('last', LAST({ to: '2026-12-27', until: '2026-12-27T23:30:00.000Z' })).range), 'Mon 21 – Sun 27 Dec, to 23:30');
     // Summer time: 14:00 UTC is 15:00 in London.
-    assert.equal(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-24', until: '2026-06-24T14:00:00.000Z' }).range, 'Mon 22 – Wed 24 Jun, to 15:00');
-    assert.equal(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-22', until: '2026-06-21T23:05:00.000Z' }).range, 'Mon 22 Jun, to 00:05');
+    assert.equal(sp(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-24', until: '2026-06-24T14:00:00.000Z' }).range), 'Mon 22 – Wed 24 Jun, to 15:00');
+    assert.equal(sp(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-22', until: '2026-06-21T23:05:00.000Z' }).range), 'Mon 22 Jun, to 00:05');
 });
 
 test('weekRows: sessions first, then the averages', () => {

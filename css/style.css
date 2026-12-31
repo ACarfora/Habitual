@@ -1454,6 +1454,98 @@ body.dark .film-grain {
     color: var(--primary-dim);
 }
 
+/* This week beside last week */
+.training-table-card {
+    border: 1px solid var(--surface-container-high);
+    border-radius: 8px;
+    overflow: hidden;
+    margin-bottom: 16px;
+    transition: border-color 0.7s ease;
+}
+
+.training-table-title {
+    background: var(--surface-container-low);
+    padding: 14px 16px;
+    font-family: var(--font-headline);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--on-background);
+    transition: background-color 0.7s ease, color 0.7s ease;
+}
+
+.training-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    background: var(--surface-container-lowest);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--on-background);
+    font-variant-numeric: tabular-nums;
+    transition: background-color 0.7s ease, color 0.7s ease;
+}
+
+.training-table th,
+.training-table td {
+    position: relative;
+    width: 32%;
+    padding: 10px 8px;
+    border-top: 1px solid var(--surface-container-high);
+    text-align: left;
+    vertical-align: top;
+    transition: border-color 0.7s ease;
+}
+
+.training-table th:first-child,
+.training-table td:first-child {
+    width: 36%;
+    padding-left: 16px;
+}
+
+.training-table th {
+    font-weight: 700;
+}
+
+/* Lift names are longer than the results beside them */
+.training-lift-table th:first-child,
+.training-lift-table td:first-child {
+    width: 46%;
+}
+
+.training-lift-table th,
+.training-lift-table td {
+    width: 27%;
+}
+
+.training-table-range {
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--on-surface-variant);
+}
+
+.training-quiet {
+    color: var(--on-surface-variant);
+}
+
+.training-lift {
+    margin-bottom: 20px;
+}
+
+.training-other {
+    margin-top: 20px;
+}
+
+.training-other-lift + .training-other-lift {
+    margin-top: 12px;
+}
+
+.training-panel > div > .training-note {
+    margin-bottom: 12px;
+}
+
 .training-rows {
     list-style: none;
     border: 1px solid var(--surface-container-high);

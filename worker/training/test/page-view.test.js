@@ -7,7 +7,8 @@ const IDS = [
     'view-training', 'training-status', 'training-token', 'training-token-input', 'training-token-message',
     'training-main', 'training-tab-session', 'training-tab-lifts', 'training-tab-week',
     'training-panel-session', 'training-panel-lifts', 'training-panel-week',
-    'training-session', 'training-list', 'training-footer-text', 'training-forget', 'training-refresh',
+    'training-session', 'training-list', 'training-lifts', 'training-week',
+    'training-footer-text', 'training-forget', 'training-refresh',
 ];
 const HOUR = 3_600_000;
 const TOKEN = 'a'.repeat(40);
@@ -284,6 +285,113 @@ test('renderStatus shows the lines and the history note', () => {
     assert.ok($('training-status').classList.contains('hidden'));
 });
 
+// ---- Week and Lifts tabs ----
+
+const SQUAT = 'D04AC939';
+const ROW = '55E6546F';
+const compared = (template_id, over = {}) => ({
+    template_id, title: 'x', date: '2026-12-14', basis: 'weight', first_time: false, same_title: true, prev_date: '2026-12-07',
+    top_kg: 100, prev_top_kg: 100, reps_at_top: 15, prev_reps_at_top: 15, reps_total: 15, prev_reps_total: 15, ...over,
+});
+const weekOf = (over = {}) => ({
+    from: '2026-12-14', to: '2026-12-15', until: '2026-12-15T12:00:00.000Z', sessions: 2, sleep_s: 25500, hrv_ms: 61.3,
+    resting_hr: 51.6, weight_kg: null, weigh_ins: 0, compare: [compared(SQUAT, { top_kg: 102.5 })], ...over,
+});
+const liftOf = (over = {}) => ({
+    template_id: SQUAT, title: 'Squat (Barbell)', type: 'weight_reps', date: '2026-12-14', weight_kg: 102.5, reps: 5,
+    duration_s: null, distance_m: null, e1rm_kg: 119.6, ...over,
+});
+const TRENDS = (over = {}) => ({
+    week: {
+        this: weekOf(),
+        last: weekOf({ from: '2026-12-07', to: '2026-12-08', until: '2026-12-08T12:00:00.000Z', sessions: 1, compare: [compared(ROW)] }),
+    },
+    lifts: [liftOf(), liftOf({ template_id: 'PULL0001', title: 'Pull Up (Weighted)', type: 'bodyweight_reps', weight_kg: 10, reps: 6, e1rm_kg: null })],
+    ...over,
+});
+const tables = root => root.all().filter(n => n.tagName === 'TABLE')
+    .map(table => table.all().filter(n => n.tagName === 'TR').map(tr => tr.children.map(c => c.textContent.replace(/\u00a0/g, ' '))));
+const headings = root => root.all().filter(n => n.tagName === 'H3').map(n => n.textContent);
+
+test('the Week tab: two tables, this week beside last week', () => {
+    const { Training, $ } = page();
+    Training.renderWeek(TRENDS().week);
+    assert.deepEqual(headings($('training-week')), ['Week on week', 'Lift comparison']);
+    const [week, lifts] = tables($('training-week'));
+    assert.deepEqual(week, [
+        ['', 'This weekMon 14 – Tue 15 Dec', 'Last weekMon 7 – Tue 8 Dec, to 12:00'],
+        ['Sessions', '2', '1'],
+        ['Sleep (avg)', '7h 05', '7h 05'],
+        ['HRV (avg)', '61 ms', '61 ms'],
+        ['Resting HR (avg)', '52 bpm', '52 bpm'],
+        ['Weight (avg)', '–no data', '–no data'],
+    ]);
+    // The short text is what is seen; the sentence after it is only read aloud.
+    assert.deepEqual(lifts, [
+        ['', 'This week', 'Last week'],
+        ['Squat (Barbell)', '+2.5 kgup 2.5 kg on last time', 'Not donenot done'],
+        ['Bench Press (Barbell)', 'Not donenot done', 'Not donenot done'],
+        ['Deadlift (Barbell)', 'Not donenot done', 'Not donenot done'],
+        ['Bent Over Row (Barbell)', 'Not donenot done', '= samesame as last time'],
+        ['Overhead Press (Barbell)', 'Not donenot done', 'Not donenot done'],
+    ]);
+});
+
+test('the Week tables are labelled for screen readers', () => {
+    const { Training, $, document } = page();
+    Training.renderWeek(TRENDS().week);
+    for (const table of $('training-week').all().filter(n => n.tagName === 'TABLE')) {
+        assert.equal(document.getElementById(table.getAttribute('aria-labelledby')).tagName, 'H3');
+        const cells = table.all().filter(n => n.tagName === 'TH');
+        assert.equal(cells.filter(c => c.getAttribute('scope') === 'col').length, 2);
+        assert.equal(cells.filter(c => c.getAttribute('scope') === 'row').length, table.all().filter(n => n.tagName === 'TR').length - 1);
+    }
+    const spoken = $('training-week').all().filter(n => n.classList.contains('visually-hidden')).map(n => n.textContent);
+    assert.ok(spoken.includes('up 2.5 kg on last time') && spoken.includes('no data'));
+    assert.ok($('training-week').all().some(n => n.getAttribute('aria-hidden') === 'true' && n.textContent === '+2.5 kg'));
+});
+
+test('the Lifts tab: five main lifts in order, each with its set, 1RM and date', () => {
+    const { Training, $ } = page();
+    Training.renderLifts(TRENDS().lifts);
+    const names = $('training-lifts').all().filter(n => n.tagName === 'H3').map(n => n.textContent);
+    assert.deepEqual(names.slice(0, 5), ['Squat (Barbell)', 'Bench Press (Barbell)', 'Deadlift (Barbell)', 'Bent Over Row (Barbell)', 'Overhead Press (Barbell)']);
+    const [squat, bench] = $('training-lifts').all().filter(n => n.classList.contains('training-lift'))
+        .map(n => n.children.map(c => c.textContent.replace(/\u00a0/g, ' ')));
+    assert.deepEqual(squat, ['Squat (Barbell)', '102.5 kg × 5', 'est. 1RM 119.6 kg', 'Mon 14 Dec']);
+    assert.deepEqual(bench, ['Bench Press (Barbell)', 'Not done yet']);
+});
+
+test('Show other lifts opens and closes the rest', () => {
+    const { Training, $, buttons, document } = page();
+    Training.renderLifts(TRENDS().lifts);
+    const [toggle] = buttons('training-lifts');
+    const others = () => document.getElementById(toggle.getAttribute('aria-controls'));
+    assert.deepEqual([toggle.textContent, toggle.getAttribute('aria-expanded'), others().classList.contains('hidden')], ['Show other lifts', 'false', true]);
+    toggle.click();
+    assert.deepEqual([toggle.textContent, toggle.getAttribute('aria-expanded'), others().classList.contains('hidden')], ['Hide other lifts', 'true', false]);
+    assert.equal(others().textContent.replace(/\u00a0/g, ' '), `Pull Up (Weighted)+10 kg × 6${D}Mon 14 Dec`);
+    toggle.click();
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    assert.ok(others().classList.contains('hidden'));
+});
+
+test('no other lifts, no button', () => {
+    const { Training, buttons } = page();
+    Training.renderLifts([liftOf()]);
+    assert.equal(buttons('training-lifts').length, 0);
+});
+
+test('lift names stay plain text', () => {
+    const { Training, $ } = page();
+    const title = '<img src=x onerror=alert(1)>';
+    Training.renderLifts([liftOf({ title }), liftOf({ template_id: 'X', title })]);
+    Training.renderWeek(TRENDS().week, [liftOf({ title })]);
+    assert.equal($('training-lifts').textContent.split(title).length, 3);
+    assert.ok(tables($('training-week'))[1].some(row => row[0] === title), "the comparison uses Hevy's current name");
+    assert.ok(![...$('training-lifts').all(), ...$('training-week').all()].some(n => n.tagName === 'IMG'));
+});
+
 // ---- Opening the view: cache first, then the Worker, then a refresh only when a lift is waiting ----
 
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setTimeout(r, 0)); };
@@ -293,12 +401,13 @@ const answerAll = (fetch, handler) => { for (const r of pending(fetch)) { r.answ
 const count = (fetch, path) => fetch.requests.filter(r => new URL(r.url).pathname === path).length;
 
 // A stand-in Worker. `sync` is the reply to POST /sync.
-function worker({ sessions, details = {}, status = STATUS(), sync = { started: true }, code = 200 } = {}) {
+function worker({ sessions, details = {}, status = STATUS(), trends = TRENDS(), sync = { started: true }, code = 200 } = {}) {
     return ({ url }) => {
         if (code !== 200) return { status: code, body: { error: 'x' } };
         const path = new URL(url).pathname;
         if (path === '/sync') return { status: 200, body: sync };
         if (path === '/status') return { status: 200, body: status };
+        if (path === '/trends') return trends ? { status: 200, body: trends } : { status: 500, body: { error: 'internal_error' } };
         if (path === '/sessions') return { status: 200, body: { sessions, next: null } };
         const id = path.split('/sessions/')[1];
         return details[id] ? { status: 200, body: details[id] } : { status: 404, body: {} };
@@ -536,4 +645,140 @@ test('a rejected Garmin key says Garmin data is unavailable, not that there was 
         assert.equal(text.split('Garmin data unavailable right now').length - 1, 2, JSON.stringify(garmin));
         assert.doesNotMatch(text, /No watch recording|No recovery data/);
     }
+});
+
+// ---- Loading the Week and Lifts tabs ----
+
+const both = $ => [$('training-week').textContent, $('training-lifts').textContent];
+const opensTrends = async (server, options) => {
+    const view = opened(server, options);
+    view.Training.show();
+    await settle();
+    return view;
+};
+
+test('trends load with the sessions, and again after a refresh', async () => {
+    const { $, fetch } = await opensTrends(worker(paired()));
+    assert.match($('training-week').textContent, /Week on week.*Lift comparison/);
+    assert.match($('training-lifts').textContent, /Squat \(Barbell\)102\.5/);
+    assert.equal(count(fetch, '/trends'), 1);
+    assert.doesNotMatch(both($).join(), /Saved/, 'fresh figures carry no saved date');
+    $('training-refresh').click();
+    await settle();
+    assert.equal(count(fetch, '/trends'), 2);
+});
+
+test('trends render from the saved copy first', async () => {
+    const first = await opensTrends(worker(paired()));
+    const { Training, $ } = opened(null, { storage: first.storage, manual: true });
+    Training.show();
+    assert.match($('training-week').textContent, /Week on week/);
+    assert.match($('training-lifts').textContent, /102\.5/);
+});
+
+test('with no saved trends both tabs say Loading…, also when only sessions were saved before', async () => {
+    const fresh = opened(null, { manual: true });
+    fresh.Training.show();
+    assert.deepEqual(both(fresh.$), ['Loading…', 'Loading…']);
+
+    const old = await opensTrends(worker({ ...paired(), trends: null }));
+    const { Training, $ } = opened(null, { storage: old.storage, manual: true });
+    Training.show();
+    assert.match($('training-session').textContent, /Squat/);
+    assert.deepEqual(both($), ['Loading…', 'Loading…']);
+});
+
+test('a failed trends read keeps the saved figures with their own date', async () => {
+    const first = await opensTrends(worker(paired()));
+    const cache = JSON.parse(first.storage.getItem('habitual_training_cache'));
+    cache.trends_saved_at = new Date(2026, 11, 13, 8, 5).toISOString();
+    first.storage.setItem('habitual_training_cache', JSON.stringify(cache));
+    const { $ } = await opensTrends(worker({ ...paired(), trends: null }), { storage: first.storage });
+    for (const content of both($)) assert.match(content, /^Saved Sun 13 Dec, 08:05/);
+    assert.match($('training-week').textContent, /Week on week/);
+    assert.doesNotMatch($('training-status').textContent, /Couldn't reach/, 'the sessions did load');
+});
+
+test('offline, saved trends show their date at once', async () => {
+    const first = await opensTrends(worker(paired()));
+    const { Training, $ } = opened(null, { storage: first.storage, manual: true, navigator: { onLine: false } });
+    Training.show();
+    // "Saved" is in the device's own time, so the day depends on where the test runs.
+    const d = new Date(NOW);
+    const saved = `Saved ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${d.getDate()} Dec, ${[d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')}`;
+    for (const content of both($)) assert.ok(content.startsWith(saved), content.slice(0, 40));
+});
+
+test('failed trends with nothing saved say so, and the sessions are unaffected', async () => {
+    const { $ } = await opensTrends(worker({ ...paired(), trends: null }));
+    assert.deepEqual(both($), ["Couldn't load this right now.", "Couldn't load this right now."]);
+    assert.match($('training-session').textContent, /Squat \(Barbell\)/);
+    assert.ok($('training-status').classList.contains('hidden'));
+});
+
+test('sessions do not wait for a slow trends reply', async () => {
+    const { Training, $, fetch } = opened(null, { manual: true });
+    Training.show();
+    const server = worker(paired());
+    const isTrends = r => new URL(r.url).pathname === '/trends';
+    for (let i = 0; i < 3; i++) {
+        for (const r of pending(fetch).filter(r => !isTrends(r))) { r.answered = true; answer(r, server); }
+        await settle();
+    }
+    assert.match($('training-session').textContent, /Squat/);
+    assert.equal($('training-week').textContent, 'Loading…');
+    answerAll(fetch, server);
+    await settle();
+    assert.match($('training-week').textContent, /Week on week/);
+});
+
+test('a problem drawing trends leaves the sessions and shows a fixed line', async () => {
+    const { Training, TrainingData, $ } = opened(worker(paired()));
+    TrainingData.fetchTrends = async () => { throw new Error('upstream secret text'); };
+    Training.show();
+    await settle();
+    assert.match($('training-session').textContent, /Squat/);
+    assert.ok($('training-status').classList.contains('hidden'));
+    for (const content of both($)) assert.equal(content, "Couldn't load this right now.");
+});
+
+test('a late trends reply from an older opening is not drawn', async () => {
+    const { Training, $, fetch } = opened(null, { manual: true });
+    Training.show();
+    const late = pending(fetch);
+    late.forEach(r => { r.answered = true; });
+    Training.resume();
+    while (pending(fetch).length) { answerAll(fetch, worker(paired())); await settle(); }
+    const older = TRENDS();
+    older.week.this.sessions = 99;
+    late.forEach(r => answer(r, worker({ ...paired(), trends: older })));
+    await settle();
+    assert.doesNotMatch($('training-week').textContent, /99/);
+});
+
+test('other lifts stay open, with the keyboard still on the button, when new figures arrive', async () => {
+    const { Training, $, buttons, document } = await opensTrends(worker(paired()));
+    const [toggle] = buttons('training-lifts');
+    toggle.click();
+    toggle.focus();
+    Training.resume();
+    await settle();
+    const [after] = buttons('training-lifts');
+    assert.notEqual(after, toggle, 'the tab was drawn again');
+    assert.equal(after.getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, after);
+});
+
+test('Forget and a refused token clear both tabs', async () => {
+    const forgotten = await opensTrends(worker(paired()));
+    forgotten.$('training-forget').click();
+    assert.deepEqual(both(forgotten.$), ['', '']);
+
+    let code = 200;
+    const refused = await opensTrends(request => worker({ ...paired(), code })(request));
+    assert.match(refused.$('training-week').textContent, /Week on week/);
+    code = 401;
+    refused.Training.resume();
+    await settle();
+    assert.deepEqual(both(refused.$), ['', '']);
 });
