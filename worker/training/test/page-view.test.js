@@ -362,6 +362,17 @@ test('the Lifts tab: five main lifts in order, each with its set, 1RM and date',
     assert.deepEqual(bench, ['Bench Press (Barbell)', 'Not done yet']);
 });
 
+test('the Lifts tab says what it shows, once, above the first lift', () => {
+    const { Training, $ } = page();
+    const intro = 'Latest lifts and estimated 1 rep maxes';
+    for (const savedAt of [null, new Date(NOW).toISOString()]) {
+        Training.renderLifts(TRENDS().lifts, savedAt);
+        const [card] = $('training-lifts').all().filter(n => n.classList.contains('training-card'));
+        assert.equal(card.children[0].textContent, intro);
+        assert.equal($('training-lifts').textContent.split(intro).length, 2);
+    }
+});
+
 test('Show other lifts opens and closes the rest', () => {
     const { Training, $, buttons, document } = page();
     Training.renderLifts(TRENDS().lifts);

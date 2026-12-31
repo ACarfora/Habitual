@@ -827,6 +827,7 @@ const Training = (() => {
         const root = $('training-lifts');
         const { main, other } = pickLifts(lifts);
         const card = el('section', 'training-card');
+        card.append(el('p', 'training-note training-lifts-intro', 'Latest lifts and estimated 1 rep maxes'));
         for (const lift of main) {
             const line = liftLine(lift);
             const block = el('div', 'training-lift');

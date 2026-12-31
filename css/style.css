@@ -1530,6 +1530,10 @@ body.dark .film-grain {
     color: var(--on-surface-variant);
 }
 
+.training-lifts-intro {
+    margin-bottom: 20px;
+}
+
 .training-lift {
     margin-bottom: 20px;
 }
