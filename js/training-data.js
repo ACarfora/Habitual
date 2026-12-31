@@ -234,6 +234,8 @@ const TrainingData = (() => {
     // Writes the copy. When storage is full: drop heart-rate curves, then the oldest details,
     // then give up, leaving what was there before.
     function save(cache) {
+        // Once the token is gone (Forget, or refused), a reply still arriving must not bring the copy back.
+        if (!getToken()) return 'no token';
         const attempt = () => {
             try {
                 cache.saved_at = new Date().toISOString();

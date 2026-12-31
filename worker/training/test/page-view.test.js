@@ -21,9 +21,9 @@ class FixedDate extends Date {
     static now() { return NOW; }
 }
 
-function page({ storage = fakeStorage(), fetch = fakeFetch(), navigator = { onLine: true } } = {}) {
+function page({ storage = fakeStorage(), fetch = fakeFetch(), navigator = { onLine: true }, confirm = () => true } = {}) {
     const document = fakeDocument(IDS);
-    const { Training, TrainingData } = loadPage(['js/training-data.js', 'js/training.js'], { document, localStorage: storage, fetch, navigator, Date: FixedDate });
+    const { Training, TrainingData } = loadPage(['js/training-data.js', 'js/training.js'], { document, localStorage: storage, fetch, navigator, confirm, Date: FixedDate });
     const $ = id => document.getElementById(id);
     const buttons = id => $(id).all().filter(n => n.tagName === 'BUTTON');
     return { Training, TrainingData, document, storage, fetch, $, buttons };
@@ -466,4 +466,74 @@ test('coming back to the app keeps an earlier session open', async () => {
     Training.resume();
     await settle();
     assert.match($('training-session').textContent, /^← Back to latestEarlier/);
+});
+
+test('Forget this device leaves no training key behind, and asks first', async () => {
+    const storage = fakeStorage();
+    storage.setItem('habitual_training_token', TOKEN);
+    let asked = 0;
+    const { Training, $ } = page({ fetch: fakeFetch(worker(paired())), storage, confirm: () => { asked += 1; return true; } });
+    Training.show();
+    await settle();
+    $('training-tab-week').click();
+    assert.ok(storage.getItem('habitual_training_tab'));
+    $('training-forget').click();
+    assert.equal(asked, 1);
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter(k => k.startsWith('habitual_training'));
+    assert.deepEqual(keys, []);
+    assert.ok(!$('training-token').classList.contains('hidden'));
+    assert.equal($('training-session').textContent, '');
+});
+
+test('cancelling Forget keeps everything', async () => {
+    const storage = fakeStorage();
+    storage.setItem('habitual_training_token', TOKEN);
+    const { Training, $ } = page({ fetch: fakeFetch(worker(paired())), storage, confirm: () => false });
+    Training.show();
+    await settle();
+    $('training-forget').click();
+    assert.equal(storage.getItem('habitual_training_token'), TOKEN);
+    assert.match($('training-session').textContent, /Squat/);
+});
+
+// ---- Fixes from the Phase 4 review ----
+
+test('Forget while one read is still running leaves no saved copy', async () => {
+    const { Training, $, fetch, storage } = opened(null, { manual: true });
+    Training.show();
+    const status = fetch.requests.find(r => new URL(r.url).pathname === '/status');
+    status.answered = true;
+    answer(status, worker(paired()));
+    await settle();
+    $('training-forget').click();
+    await settle();
+    assert.equal(storage.getItem('habitual_training_cache'), null);
+    assert.equal(storage.getItem('habitual_training_token'), null);
+});
+
+test('a refused token on one read, after the other succeeded, leaves no saved copy', async () => {
+    const { Training, $, fetch, storage } = opened(null, { manual: true });
+    Training.show();
+    const list = fetch.requests.find(r => new URL(r.url).pathname === '/sessions');
+    const status = fetch.requests.find(r => new URL(r.url).pathname === '/status');
+    list.answered = true;
+    answer(list, worker(paired()));
+    await settle();
+    status.answered = true;
+    answer(status, worker({ code: 401 }));
+    await settle();
+    while (pending(fetch).length) { answerAll(fetch, worker({ code: 401 })); await settle(); }
+    assert.equal(storage.getItem('habitual_training_cache'), null);
+    assert.equal($('training-token-message').textContent, 'That token was refused. Paste the current one.');
+});
+
+test('a rejected Garmin key says Garmin data is unavailable, not that there was no recording', () => {
+    const { Training, $ } = page();
+    const detail = liftDetail({ activity: null, going_in: null, session: { paired_id: null, start_time: ago(50 * HOUR), end_time: ago(49 * HOUR) } });
+    for (const garmin of [{ last_error: 'garmin_key_rejected' }, { cooldown_reason: 'garmin_key_rejected' }]) {
+        Training.renderSession(detail, detail.session, { isLatest: true, status: STATUS(garmin) });
+        const text = $('training-session').textContent;
+        assert.equal(text.split('Garmin data unavailable right now').length - 1, 2, JSON.stringify(garmin));
+        assert.doesNotMatch(text, /No watch recording|No recovery data/);
+    }
 });

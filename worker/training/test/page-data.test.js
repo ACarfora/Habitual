@@ -361,3 +361,13 @@ test('the Worker address appears once and the module touches nothing else', asyn
     assert.ok(!/innerHTML|location\.|document\.|eval\(|new Function/.test(source));
     assert.match(source, /^'use strict';|^\s*'use strict';/m);
 });
+
+test('nothing is saved once the token is gone', () => {
+    const { TrainingData, localStorage } = page();
+    assert.ok(TrainingData.getToken());
+    TrainingData.forget();
+    TrainingData.cacheList(LIST);
+    TrainingData.cacheStatus(STATUS);
+    TrainingData.cacheDetail('h-abc-1', DETAIL);
+    assert.equal(localStorage.getItem(CACHE_KEY), null);
+});

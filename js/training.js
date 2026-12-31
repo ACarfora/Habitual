@@ -434,6 +434,11 @@ const Training = (() => {
         if (!confirm('Forget the training token and saved data on this device?')) return;
         generation += 1;
         TrainingData.forget();
+        try {
+            localStorage.removeItem(TAB_KEY);
+        } catch {
+            // nothing more to forget
+        }
         clearView();
         renderTokenBox(false);
     }
@@ -515,7 +520,8 @@ const Training = (() => {
         card.append(el('h3', 'training-card-title', 'Garmin metrics'));
         const garmin = current && current.garmin;
         const notSetUp = Boolean(garmin && !garmin.configured);
-        const failing = Boolean(garmin && garmin.last_error && garmin.last_error !== 'garmin_key_rejected');
+        // A rejected key is Garmin failing too: the status line above names the cause.
+        const failing = Boolean(garmin && (garmin.last_error || garmin.cooldown_reason === 'garmin_key_rejected'));
         const a = detail.activity;
         if (a) {
             const distanceShown = a.distance_m != null && a.distance_m >= 100;
@@ -589,7 +595,7 @@ const Training = (() => {
                 renderSession(reply.data, session, { isLatest: false });
                 if (!cached) focusSession(session);
             }
-        } else if (!cached && shownId === session.id && reply.error !== 'unauthorized') {
+        } else if (!cached && shownId === session.id && reply.reason !== 'unauthorized') {
             $('training-session').replaceChildren(button('training-back', '← Back to latest', backToLatest),
                 note("Couldn't open that session. Try again when you're online."));
         }
@@ -674,8 +680,10 @@ const Training = (() => {
     // Reads status, the list and the newest session; saves each, and draws them if still current.
     // Returns the sessions read (or null), or { unauthorized } / { stale }.
     async function read(gen) {
+        const token = TrainingData.getToken();
         const [statusReply, listReply] = await Promise.all([TrainingData.fetchStatus(), TrainingData.fetchSessions()]);
-        if (statusReply.error === 'unauthorized' || listReply.error === 'unauthorized') return { unauthorized: true };
+        if (statusReply.reason === 'unauthorized' || listReply.reason === 'unauthorized') return { unauthorized: true };
+        if (TrainingData.getToken() !== token) return { stale: true }; // forgotten or replaced while reading
         if (statusReply.ok) TrainingData.cacheStatus(statusReply.data);
         if (listReply.ok) TrainingData.cacheList(listReply.data);
         const sessions = listReply.ok ? listReply.data.sessions : null;
@@ -683,7 +691,8 @@ const Training = (() => {
         let detailReply = null;
         if (first) {
             detailReply = await TrainingData.fetchSession(first.id);
-            if (detailReply.error === 'unauthorized') return { unauthorized: true };
+            if (detailReply.reason === 'unauthorized') return { unauthorized: true };
+            if (TrainingData.getToken() !== token) return { stale: true };
             if (detailReply.ok) TrainingData.cacheDetail(first.id, detailReply.data);
         }
         if (!current(gen)) return { stale: true };
@@ -714,7 +723,7 @@ const Training = (() => {
     async function askAndRead(gen) {
         lastAskedAt = Date.now();
         const reply = await TrainingData.refresh();
-        if (reply.error === 'unauthorized') return;
+        if (reply.reason === 'unauthorized') return;
         checkedAt = reply.ok && reply.data.started === false ? Date.now() : null;
         await read(gen);
     }
