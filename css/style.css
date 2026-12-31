@@ -1347,6 +1347,8 @@ body.dark .film-grain {
 }
 
 .training-session-when {
+    display: block;
+    margin-top: 4px;
     font-family: var(--font-body);
     font-weight: 400;
     text-transform: none;
