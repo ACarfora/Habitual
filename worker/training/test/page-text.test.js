@@ -2,12 +2,14 @@
 // several time zones (npm run test:tz), so local times are built with the device's own clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { loadPage, plain } from './page-helpers.js';
 
 const { Training } = loadPage(['js/training.js']);
 const t = Training.text;
 const local = (...parts) => new Date(...parts).toISOString(); // a moment at that local wall-clock time
 const HOUR = 3_600_000;
+const sp = value => value.replace(/\u00a0/g, ' '); // no-break spaces read as spaces
 const NOW = new Date(2026, 11, 30, 9, 0).getTime(); // a fixed 'now' in 2026
 
 const cmp = (over = {}) => ({
@@ -17,28 +19,28 @@ const cmp = (over = {}) => ({
 
 test('compare', () => {
     const cases = [
-        [cmp({ first_time: true, prev_top_kg: null, prev_reps_at_top: null, prev_reps_total: null }), { arrow: '', text: 'First time', spoken: 'first time' }],
-        [cmp({ top_kg: 102.5 }), { arrow: '↑', text: '+2.5 kg on last time', spoken: 'up 2.5 kg on last time' }],
-        [cmp({ top_kg: 95 }), { arrow: '↓', text: '−5 kg on last time', spoken: 'down 5 kg on last time' }],
-        [cmp({ top_kg: 101.25 }), { arrow: '↑', text: '+1.25 kg on last time', spoken: 'up 1.25 kg on last time' }],
-        [cmp({ top_kg: 61, prev_top_kg: 60 }), { arrow: '↑', text: '+1 kg on last time', spoken: 'up 1 kg on last time' }],
-        [cmp({ top_kg: 60.3, prev_top_kg: 60.1 }), { arrow: '↑', text: '+0.2 kg on last time', spoken: 'up 0.2 kg on last time' }],
-        [cmp({ reps_at_top: 17 }), { arrow: '↑', text: '+2 reps on last time', spoken: 'up 2 reps on last time' }],
-        [cmp({ reps_at_top: 16 }), { arrow: '↑', text: '+1 rep on last time', spoken: 'up 1 rep on last time' }],
-        [cmp({ reps_at_top: 13 }), { arrow: '↓', text: '2 reps short of last time', spoken: '2 reps short of last time' }],
-        [cmp({ reps_at_top: 14 }), { arrow: '↓', text: '1 rep short of last time', spoken: '1 rep short of last time' }],
-        [cmp(), { arrow: '=', text: 'same as last time', spoken: 'same as last time' }],
+        [cmp({ first_time: true, prev_top_kg: null, prev_reps_at_top: null, prev_reps_total: null }), { text: 'First time', spoken: 'first time' }],
+        [cmp({ top_kg: 102.5 }), { text: '+2.5 kg', spoken: 'up 2.5 kg on last time' }],
+        [cmp({ top_kg: 95 }), { text: '−5 kg', spoken: 'down 5 kg on last time' }],
+        [cmp({ top_kg: 101.25 }), { text: '+1.25 kg', spoken: 'up 1.25 kg on last time' }],
+        [cmp({ top_kg: 61, prev_top_kg: 60 }), { text: '+1 kg', spoken: 'up 1 kg on last time' }],
+        [cmp({ top_kg: 60.3, prev_top_kg: 60.1 }), { text: '+0.2 kg', spoken: 'up 0.2 kg on last time' }],
+        [cmp({ reps_at_top: 17 }), { text: '+2 reps', spoken: 'up 2 reps on last time' }],
+        [cmp({ reps_at_top: 16 }), { text: '+1 rep', spoken: 'up 1 rep on last time' }],
+        [cmp({ reps_at_top: 13 }), { text: '−2 reps', spoken: '2 reps short of last time' }],
+        [cmp({ reps_at_top: 14 }), { text: '−1 rep', spoken: '1 rep short of last time' }],
+        [cmp(), { text: '= same', spoken: 'same as last time' }],
         // Reps at the top weight decide, not reps across lighter working sets.
-        [cmp({ reps_total: 25, prev_reps_total: 20 }), { arrow: '=', text: 'same as last time', spoken: 'same as last time' }],
+        [cmp({ reps_total: 25, prev_reps_total: 20 }), { text: '= same', spoken: 'same as last time' }],
         // Reps-only lifts compare total working reps.
-        [cmp({ basis: 'reps', top_kg: null, prev_top_kg: null, reps_total: 30, prev_reps_total: 27 }), { arrow: '↑', text: '+3 reps on last time', spoken: 'up 3 reps on last time' }],
-        [cmp({ basis: 'reps', top_kg: null, prev_top_kg: null, reps_total: 26, prev_reps_total: 27 }), { arrow: '↓', text: '1 rep short of last time', spoken: '1 rep short of last time' }],
-        [cmp({ top_kg: 102.5, prev_date: '2026-12-23' }), { arrow: '↑', text: '+2.5 kg on last time (Wed 23 Dec)', spoken: 'up 2.5 kg on last time on Wednesday 23 December' }],
-        [cmp({ prev_date: '2026-12-23' }), { arrow: '=', text: 'same as last time (Wed 23 Dec)', spoken: 'same as last time on Wednesday 23 December' }],
+        [cmp({ basis: 'reps', top_kg: null, prev_top_kg: null, reps_total: 30, prev_reps_total: 27 }), { text: '+3 reps', spoken: 'up 3 reps on last time' }],
+        [cmp({ basis: 'reps', top_kg: null, prev_top_kg: null, reps_total: 26, prev_reps_total: 27 }), { text: '−1 rep', spoken: '1 rep short of last time' }],
+        [cmp({ top_kg: 102.5, prev_date: '2026-12-23' }), { text: '+2.5 kg (23 Dec)', spoken: 'up 2.5 kg on last time, Wednesday 23 December' }],
+        [cmp({ prev_date: '2026-12-23' }), { text: '= same (23 Dec)', spoken: 'same as last time, Wednesday 23 December' }],
     ];
     for (const [input, expected] of cases) assert.deepEqual(plain(t.compare(input, NOW)), expected, JSON.stringify(input));
-    assert.equal(t.compare(cmp({ prev_date: '2025-12-23' }), NOW).text, 'same as last time (Tue 23 Dec 2025)');
-    assert.equal(t.compare(cmp({ prev_date: '2025-12-23' }), NOW).spoken, 'same as last time on Tuesday 23 December 2025');
+    assert.equal(t.compare(cmp({ prev_date: '2025-12-23' }), NOW).text, '= same (23 Dec 2025)');
+    assert.equal(t.compare(cmp({ prev_date: '2025-12-23' }), NOW).spoken, 'same as last time, Tuesday 23 December 2025');
     assert.equal(t.compare(null), null);
     assert.equal(t.compare(cmp({ top_kg: null })), null);
     assert.equal(t.compare(cmp({ prev_top_kg: null })), null, 'an earlier time with no figure cannot be compared');
@@ -46,9 +48,8 @@ test('compare', () => {
 });
 
 test('compare dates do not move with the time zone', () => {
-    // 1 Jan is a Thursday in 2026 wherever you are.
-    assert.equal(t.compare(cmp({ prev_date: '2026-01-01' }), NOW).text, 'same as last time (Thu 1 Jan)');
-    assert.equal(t.compare(cmp({ prev_date: '2026-12-31' }), NOW).text, 'same as last time (Thu 31 Dec)');
+    assert.equal(t.compare(cmp({ prev_date: '2026-01-01' }), NOW).text, '= same (1 Jan)');
+    assert.equal(t.compare(cmp({ prev_date: '2026-12-31' }), NOW).text, '= same (31 Dec)');
 });
 
 test('set', () => {
@@ -57,7 +58,7 @@ test('set', () => {
         [s({ weight_kg: 102.5, reps: 5 }), 'weight_reps', '102.5×5'],
         [s({ weight_kg: 100.0, reps: 5 }), 'weight_reps', '100×5'],
         [s({ weight_kg: 60, reps: 5 }), null, '60×5'],
-        [s({ type: 'warmup', weight_kg: 60, reps: 5 }), 'weight_reps', 'W 60×5'],
+        [s({ type: 'warmup', weight_kg: 60, reps: 5 }), 'weight_reps', '60×5'],
         [s({ weight_kg: 102.5, reps: 5, rpe: 8 }), 'weight_reps', '102.5×5 @8'],
         [s({ weight_kg: 102.5, reps: 5, rpe: 8.5 }), 'weight_reps', '102.5×5 @8.5'],
         [s({ weight_kg: 10, reps: 8 }), 'bodyweight_reps', '+10×8'],
@@ -65,7 +66,7 @@ test('set', () => {
         [s({ weight_kg: 20, reps: 8 }), 'bodyweight_assisted_reps', '−20×8'],
         [s({ weight_kg: -20, reps: 8 }), 'bodyweight_assisted_reps', '−20×8'],
         [s({ reps: 12 }), 'reps_only', '×12'],
-        [s({ type: 'warmup', reps: 12 }), 'reps_only', 'W ×12'],
+        [s({ type: 'warmup', reps: 12 }), 'reps_only', '×12'],
         [s({ distance_m: 400 }), 'distance_duration', '400 m'],
         [s({ distance_m: 1200 }), 'distance_duration', '1.2 km'],
         [s({ distance_m: 1000 }), 'distance_duration', '1 km'],
@@ -79,6 +80,19 @@ test('set', () => {
         [s(), 'weight_reps', '–'],
     ];
     for (const [input, type, expected] of cases) assert.equal(t.set(input, type), expected, `${JSON.stringify(input)} ${type}`);
+});
+
+test('setLines: warm-ups on one line marked W, working sets on the next', () => {
+    const w = (kg, reps) => ({ type: 'warmup', weight_kg: kg, reps, rpe: null });
+    const n = (kg, reps) => ({ type: 'normal', weight_kg: kg, reps, rpe: null });
+    assert.deepEqual(plain(t.setLines([w(40, 10), w(60, 5), w(80, 3), n(140, 5), n(140, 5), n(140, 3)], 'weight_reps')),
+        { warmup: 'W 40×10 | 60×5 | 80×3', working: '140×5 | 140×5 | 140×3' });
+    assert.deepEqual(plain(t.setLines([n(75, 5), n(75, 5)], 'weight_reps')), { warmup: null, working: '75×5 | 75×5' });
+    assert.deepEqual(plain(t.setLines([w(20, 10)], 'weight_reps')), { warmup: 'W 20×10', working: null });
+    assert.deepEqual(plain(t.setLines([{ type: 'normal', duration_s: 300 }], 'duration')), { warmup: null, working: '5:00' });
+    assert.deepEqual(plain(t.setLines([], 'weight_reps')), { warmup: null, working: null });
+    // Drop and failure sets are working sets.
+    assert.equal(t.setLines([{ type: 'dropset', weight_kg: 50, reps: 8 }, { type: 'failure', weight_kg: 50, reps: 6 }], 'weight_reps').working, '50×8 | 50×6');
 });
 
 test('setCount', () => {
@@ -104,9 +118,9 @@ test('duration', () => {
     assert.equal(t.duration(59), '1 min');
     assert.equal(t.duration(0), '0 min');
     assert.equal(t.duration(7140), '119 min');
-    assert.equal(t.duration(7200), '2 h 00');
-    assert.equal(t.duration(7500), '2 h 05');
-    assert.equal(t.duration(25800), '7 h 10');
+    assert.equal(t.duration(7200), '2h 00');
+    assert.equal(t.duration(7500), '2h 05');
+    assert.equal(t.duration(25800), '7h 10');
 });
 
 test('activityName', () => {
@@ -226,11 +240,113 @@ test('historyLine', () => {
 
 test('footer', () => {
     const now = new Date(2026, 11, 30, 9, 0).getTime();
-    assert.equal(t.footer(status(), now), `Hevy updated 07:07 · Garmin updated ${t.dateLabel(local(2026, 11, 29, 22, 37), now)}, 22:37`);
-    assert.equal(t.footer(status({ hevy: { last_success: null }, garmin: { last_success: null } }), now), 'Hevy updated never · Garmin updated never');
+    assert.equal(t.footer(status(), now), `Hevy updated 07:07 | Garmin updated ${t.dateLabel(local(2026, 11, 29, 22, 37), now)}, 22:37`);
+    assert.equal(t.footer(status({ hevy: { last_success: null }, garmin: { last_success: null } }), now), 'Hevy updated never | Garmin updated never');
 });
 
-test('show and resume do nothing yet', () => {
-    assert.equal(typeof Training.show, 'function');
-    assert.equal(typeof Training.resume, 'function');
+test('figures never break across lines: each zone and each list figure keeps its spaces', () => {
+    assert.equal(t.zones([60, 600, 720, 195, 0]), 'Z1\u00a01\u00a0min | Z2\u00a010\u00a0min | Z3\u00a012\u00a0min | Z4\u00a03\u00a0min | Z5\u00a00\u00a0min');
+    assert.equal(t.listRow(lift(), NOW).summary, 'Strength A | 36\u00a0min | 3\u00a0exercises | 3,865\u00a0kg | avg\u00a0HR\u00a0122',
+        'the title may wrap; the figures may not');
+});
+
+test('zones: minutes in each heart-rate zone, separated by pipes', () => {
+    assert.equal(sp(t.zones([60, 600, 720, 195, 0])), 'Z1 1 min | Z2 10 min | Z3 12 min | Z4 3 min | Z5 0 min');
+    assert.equal(sp(t.zones([null, 600, null, null, null])), 'Z1 – | Z2 10 min | Z3 – | Z4 – | Z5 –');
+    assert.equal(t.zones([null, null, null, null, null]), null);
+    assert.equal(t.zones(undefined), null);
+});
+
+test('code: Garmin codes in sentence case', () => {
+    assert.equal(t.code('FAIR'), 'Fair');
+    assert.equal(t.code('UNBALANCED'), 'Unbalanced');
+    assert.equal(t.code('ANAEROBIC_CAPACITY'), 'Anaerobic capacity');
+    assert.equal(t.code('VO2MAX'), 'VO2 max');
+    assert.equal(t.code(null), null);
+    assert.equal(t.code(''), null);
+});
+
+test('trainingEffect: the label with both values', () => {
+    const a = (over = {}) => ({ aerobic_te: 2.1, anaerobic_te: 3.4, te_label: 'ANAEROBIC_CAPACITY', ...over });
+    assert.equal(t.trainingEffect(a()), 'Anaerobic capacity (aerobic 2.1 | anaerobic 3.4)');
+    assert.equal(t.trainingEffect(a({ aerobic_te: 3 })), 'Anaerobic capacity (aerobic 3.0 | anaerobic 3.4)');
+    assert.equal(t.trainingEffect(a({ te_label: null })), 'aerobic 2.1 | anaerobic 3.4');
+    assert.equal(t.trainingEffect(a({ anaerobic_te: null })), 'Anaerobic capacity (aerobic 2.1)');
+    assert.equal(t.trainingEffect(a({ aerobic_te: null, anaerobic_te: null })), 'Anaerobic capacity');
+    assert.equal(t.trainingEffect(a({ aerobic_te: null, anaerobic_te: null, te_label: null })), null);
+});
+
+test('sleep and hrv lines', () => {
+    const g = (over = {}) => ({ sleep_s: 26100, sleep_score: 78, sleep_label: 'FAIR', hrv_ms: 38, hrv_status: 'UNBALANCED', ...over });
+    assert.equal(t.sleep(g()), '7h 15 (78, Fair)');
+    assert.equal(t.sleep(g({ sleep_label: null })), '7h 15 (78)');
+    assert.equal(t.sleep(g({ sleep_score: null, sleep_label: null })), '7h 15');
+    assert.equal(t.sleep(g({ sleep_s: null })), null);
+    assert.equal(t.hrv(g()), '38 ms (Unbalanced)');
+    assert.equal(t.hrv(g({ hrv_status: null })), '38 ms');
+    assert.equal(t.hrv(g({ hrv_ms: null })), null);
+});
+
+test('goingInHeading: last night when the night ended on the session day', () => {
+    const session = { local_date: '2026-12-01' };
+    assert.equal(t.goingInHeading({ night: '2026-12-01' }, session, NOW), 'Going in (last night)');
+    assert.equal(t.goingInHeading({ night: '2026-11-30' }, session, NOW), 'Going in (Mon 30 Nov)');
+    assert.equal(t.goingInHeading(null, session, NOW), 'Going in');
+});
+
+const lift = (over = {}) => ({
+    id: 'h-w1', kind: 'lift', title: 'Strength A', start_time: local(2026, 11, 1, 13, 54), end_time: local(2026, 11, 1, 14, 30),
+    local_date: '2026-12-01', duration_s: 2160, exercise_count: 3, working_sets: 10, volume_kg: 3865, paired_id: 'g-1',
+    activity_type: null, avg_hr: 122, max_hr: 162, calories: 294, distance_m: null, ...over,
+});
+
+test('sessionWhen: date, times and length', () => {
+    assert.equal(t.sessionWhen(lift(), NOW), 'Tue 1 Dec | 13:54–14:30 (36 min)');
+});
+
+test('sessionTitle: the Hevy title, or the activity name', () => {
+    assert.equal(t.sessionTitle(lift()), 'Strength A');
+    assert.equal(t.sessionTitle({ kind: 'activity', title: null, activity_type: 'running' }), 'Running');
+    assert.equal(t.sessionTitle({ kind: 'lift', title: '', activity_type: null }), 'Workout');
+});
+
+test('volumeLine counts working sets of weighted lifts only', () => {
+    const ex = (type, sets) => ({ type, sets: sets.map(k => ({ type: k })) });
+    const exercises = [
+        ex('duration', ['normal']), // a timed warm-up is not part of volume
+        ex('weight_reps', ['warmup', 'warmup', 'warmup', 'warmup', 'warmup', 'normal', 'normal', 'normal']),
+        ex('weight_reps', ['warmup', 'normal', 'failure', 'dropset']),
+        ex('reps_only', ['normal']),
+    ];
+    assert.equal(t.volumeLine(lift(), exercises), 'Working volume: 3,865 kg (6 sets)');
+    assert.equal(t.volumeLine(lift({ volume_kg: 50 }), [ex('weight_reps', ['normal'])]), 'Working volume: 50 kg (1 set)');
+    assert.equal(t.volumeLine(lift({ volume_kg: null }), exercises), null);
+    assert.equal(t.volumeLine(lift({ volume_kg: 0 }), [ex('reps_only', ['normal'])]), null);
+});
+
+test('pace per kilometre', () => {
+    assert.equal(t.pace(5000, 1660), '5:32 /km');
+    assert.equal(t.pace(10000, 3600), '6:00 /km');
+    assert.equal(t.pace(50, 600), null, 'too short to give a pace');
+    assert.equal(t.pace(null, 600), null);
+    assert.equal(t.pace(5000, null), null);
+});
+
+test('listRow', () => {
+    assert.deepEqual(plain({ ...t.listRow(lift({ start_time: local(2026, 10, 27, 13, 0), title: 'Strength C', duration_s: 3180, exercise_count: 4, volume_kg: 4040, avg_hr: 128 }), NOW), summary: sp(t.listRow(lift({ start_time: local(2026, 10, 27, 13, 0), title: 'Strength C', duration_s: 3180, exercise_count: 4, volume_kg: 4040, avg_hr: 128 }), NOW).summary) }),
+        { date: 'Fri 27 Nov', summary: 'Strength C | 53 min | 4 exercises | 4,040 kg | avg HR 128' });
+    assert.equal(sp(t.listRow(lift({ paired_id: null, avg_hr: null }), NOW).summary), 'Strength A | 36 min | 3 exercises | 3,865 kg | no watch');
+    assert.equal(sp(t.listRow(lift({ exercise_count: 1, volume_kg: 0 }), NOW).summary), 'Strength A | 36 min | 1 exercise | avg HR 122');
+    assert.equal(sp(t.listRow({ kind: 'activity', title: null, activity_type: 'running', start_time: local(2026, 10, 28, 9, 0), duration_s: 1920, distance_m: 5210, avg_hr: 150 }, NOW).summary),
+        'Running | 32 min | 5.21 km | avg HR 150');
+    assert.equal(sp(t.listRow({ kind: 'activity', title: null, activity_type: 'walking', start_time: local(2026, 10, 28, 9, 0), duration_s: 1920, distance_m: null, avg_hr: null }, NOW).summary),
+        'Walking | 32 min');
+});
+
+test('new page files never use innerHTML or insertAdjacentHTML or document.write', () => {
+    const files = ['js/training.js', 'js/training-data.js'];
+    for (const file of files) {
+        const code = readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8');
+        assert.doesNotMatch(code, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
+    }
 });

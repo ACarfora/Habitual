@@ -92,3 +92,74 @@ export function loadPage(files, globals = {}) {
 
 // Objects made inside the context have its own prototypes; this makes them comparable.
 export const plain = value => JSON.parse(JSON.stringify(value));
+
+// A small stand-in for the DOM: enough for the Training view, which builds everything with
+// createElement and finds its static containers by id. `ids` lists those containers.
+export function fakeDocument(ids = []) {
+    const registry = new Map();
+    const element = tag => {
+        const listeners = {};
+        const classes = new Set();
+        const attributes = new Map();
+        const node = {
+            tagName: tag.toUpperCase(),
+            children: [],
+            parent: null,
+            dataset: {},
+            value: '',
+            disabled: false,
+            ownText: '',
+            get className() { return [...classes].join(' '); },
+            set className(value) { classes.clear(); String(value).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+            classList: {
+                add: (...names) => names.forEach(n => classes.add(n)),
+                remove: (...names) => names.forEach(n => classes.delete(n)),
+                contains: name => classes.has(name),
+                toggle(name, force) {
+                    const on = force === undefined ? !classes.has(name) : Boolean(force);
+                    if (on) classes.add(name); else classes.delete(name);
+                    return on;
+                },
+            },
+            get id() { return attributes.get('id') ?? ''; },
+            set id(value) { node.setAttribute('id', value); },
+            setAttribute(name, value) {
+                attributes.set(name, String(value));
+                if (name === 'id') registry.set(String(value), node);
+            },
+            getAttribute: name => (attributes.has(name) ? attributes.get(name) : null),
+            hasAttribute: name => attributes.has(name),
+            removeAttribute: name => { attributes.delete(name); },
+            get textContent() { return node.ownText + node.children.map(c => c.textContent).join(''); },
+            set textContent(value) { node.replaceChildren(); node.ownText = String(value); },
+            append(...items) {
+                for (const item of items) {
+                    const child = typeof item === 'string' ? Object.assign(element('#text'), { ownText: item }) : item;
+                    child.parent = node;
+                    node.children.push(child);
+                }
+            },
+            appendChild(child) { node.append(child); return child; },
+            replaceChildren(...items) { node.children = []; node.ownText = ''; node.append(...items); },
+            addEventListener(type, callback) { (listeners[type] ??= []).push(callback); },
+            dispatch(type, extra = {}) {
+                const event = { type, target: node, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+                for (const callback of listeners[type] ?? []) callback(event);
+                return event;
+            },
+            click() { if (!node.disabled) node.dispatch('click'); },
+            focus() { document.activeElement = node; },
+            scrollIntoView() {},
+            // Every element below this one, depth first.
+            all() { return node.children.flatMap(c => [c, ...c.all()]); },
+        };
+        return node;
+    };
+    const document = {
+        activeElement: null,
+        createElement: element,
+        getElementById: id => registry.get(id) ?? null,
+    };
+    for (const id of ids) element('div').setAttribute('id', id);
+    return document;
+}

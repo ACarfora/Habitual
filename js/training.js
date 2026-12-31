@@ -34,6 +34,13 @@ const Training = (() => {
         return `${DAYS[p.weekday].slice(0, 3)} ${p.day} ${MONTHS[p.month].slice(0, 3)}${year}`;
     }
 
+    // '23 Dec', with the year when it isn't this year.
+    function shortDate(value, now = Date.now()) {
+        const p = dateParts(value);
+        const year = p.year === new Date(now).getFullYear() ? '' : ` ${p.year}`;
+        return `${p.day} ${MONTHS[p.month].slice(0, 3)}${year}`;
+    }
+
     function spokenDate(value, now = Date.now()) {
         const p = dateParts(value);
         const year = p.year === new Date(now).getFullYear() ? '' : ` ${p.year}`;
@@ -49,11 +56,11 @@ const Training = (() => {
         return `${n.toLocaleString('en-GB', { maximumFractionDigits: 1 })} kg`;
     }
 
-    // Minutes under two hours, then hours and minutes: '62 min', '2 h 05', '7 h 10'.
+    // Minutes under two hours, then hours and minutes: '62 min', '2h 05', '7h 15'.
     function duration(seconds) {
         const minutes = Math.round(seconds / 60);
         if (minutes < 120) return `${minutes} min`;
-        return `${Math.floor(minutes / 60)} h ${pad(minutes % 60)}`;
+        return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}`;
     }
 
     function clock(seconds) {
@@ -78,7 +85,7 @@ const Training = (() => {
 
     // ---- Sets ----
 
-    // One set as written in Hevy: '102.5×5', 'W 60×5', '+10×8', '−20×8', '×12', '400 m · 1:30', ' @8'.
+    // One set as written in Hevy: '102.5×5', '+10×8', '−20×8', '×12', '400 m · 1:30', ' @8'.
     function set(s, templateType) {
         const w = s.weight_kg;
         let body;
@@ -99,7 +106,14 @@ const Training = (() => {
             body = parts.join(' · ') || '–';
         }
         const rpe = s.rpe != null ? ` @${plainNumber(s.rpe)}` : '';
-        return `${s.type === 'warmup' ? 'W ' : ''}${body}${rpe}`;
+        return `${body}${rpe}`;
+    }
+
+    // Warm-ups on one line marked W, working sets on the next: 'W 40×10 | 60×5', '140×5 | 140×3'.
+    function setLines(sets, templateType) {
+        const line = list => (list.length ? list.map(s => set(s, templateType)).join(' | ') : null);
+        const warmup = line(sets.filter(s => s.type === 'warmup'));
+        return { warmup: warmup && `W ${warmup}`, working: line(sets.filter(s => s.type !== 'warmup')) };
     }
 
     function setCount(sets) {
@@ -112,36 +126,34 @@ const Training = (() => {
 
     const reps = n => `${n} ${n === 1 ? 'rep' : 'reps'}`;
 
+    // Visible text is short ('+2.5 kg (23 Dec)'); `spoken` is the full sentence for screen readers.
     function compare(c, now = Date.now()) {
         if (!c) return null;
+        if (c.first_time) return { text: 'First time', spoken: 'first time' };
         let result;
-        if (c.first_time) {
-            result = { arrow: '', text: 'First time', spoken: 'first time' };
+        let repsNow;
+        let repsBefore;
+        if (c.basis === 'weight') {
+            if (c.top_kg == null || c.prev_top_kg == null) return null;
+            const change = Math.round((c.top_kg - c.prev_top_kg) * 100) / 100;
+            if (change > 0) result = { text: `+${plainNumber(change)} kg`, spoken: `up ${plainNumber(change)} kg on last time` };
+            if (change < 0) result = { text: `${MINUS}${plainNumber(-change)} kg`, spoken: `down ${plainNumber(-change)} kg on last time` };
+            repsNow = c.reps_at_top;
+            repsBefore = c.prev_reps_at_top;
         } else {
-            let repsNow;
-            let repsBefore;
-            if (c.basis === 'weight') {
-                if (c.top_kg == null || c.prev_top_kg == null) return null;
-                const change = Math.round((c.top_kg - c.prev_top_kg) * 100) / 100;
-                if (change > 0) result = { arrow: '↑', text: `+${plainNumber(change)} kg on last time`, spoken: `up ${plainNumber(change)} kg on last time` };
-                if (change < 0) result = { arrow: '↓', text: `${MINUS}${plainNumber(-change)} kg on last time`, spoken: `down ${plainNumber(-change)} kg on last time` };
-                repsNow = c.reps_at_top;
-                repsBefore = c.prev_reps_at_top;
-            } else {
-                repsNow = c.reps_total;
-                repsBefore = c.prev_reps_total;
-            }
-            if (!result) {
-                if (repsNow == null || repsBefore == null) return null;
-                const more = repsNow - repsBefore;
-                if (more > 0) result = { arrow: '↑', text: `+${reps(more)} on last time`, spoken: `up ${reps(more)} on last time` };
-                else if (more < 0) result = { arrow: '↓', text: `${reps(-more)} short of last time`, spoken: `${reps(-more)} short of last time` };
-                else result = { arrow: '=', text: 'same as last time', spoken: 'same as last time' };
-            }
-            if (c.prev_date) {
-                result.text += ` (${dateLabel(c.prev_date, now)})`;
-                result.spoken += ` on ${spokenDate(c.prev_date, now)}`;
-            }
+            repsNow = c.reps_total;
+            repsBefore = c.prev_reps_total;
+        }
+        if (!result) {
+            if (repsNow == null || repsBefore == null) return null;
+            const more = repsNow - repsBefore;
+            if (more > 0) result = { text: `+${reps(more)}`, spoken: `up ${reps(more)} on last time` };
+            else if (more < 0) result = { text: `${MINUS}${reps(-more)}`, spoken: `${reps(-more)} short of last time` };
+            else result = { text: '= same', spoken: 'same as last time' };
+        }
+        if (c.prev_date) {
+            result.text += ` (${shortDate(c.prev_date, now)})`;
+            result.spoken += `, ${spokenDate(c.prev_date, now)}`;
         }
         return result;
     }
@@ -194,17 +206,496 @@ const Training = (() => {
             const sameDay = new Date(iso).toDateString() === new Date(now).toDateString();
             return sameDay ? timeLabel(iso) : `${dateLabel(iso, now)}, ${timeLabel(iso)}`;
         };
-        return `Hevy updated ${when(status.hevy.last_success)} · Garmin updated ${when(status.garmin.last_success)}`;
+        return `Hevy updated ${when(status.hevy.last_success)} | Garmin updated ${when(status.garmin.last_success)}`;
+    }
+
+    // ---- Session figures ----
+
+    const ZONE_COUNT = 5;
+    const NBSP = '\u00a0';
+    const together = value => value.replace(/ /g, NBSP); // one figure, never split across lines
+
+    function zones(seconds) {
+        if (!Array.isArray(seconds) || seconds.every(s => s == null)) return null;
+        return Array.from({ length: ZONE_COUNT }, (_, i) => {
+            const s = seconds[i];
+            return together(`Z${i + 1} ${s == null ? '–' : `${Math.round(s / 60)} min`}`);
+        }).join(' | ');
+    }
+
+    // Garmin's codes in sentence case: 'UNBALANCED' → 'Unbalanced'.
+    function code(value) {
+        if (!value) return null;
+        if (value === 'VO2MAX') return 'VO2 max';
+        const words = value.replace(/_/g, ' ').trim().toLowerCase();
+        return words ? words[0].toUpperCase() + words.slice(1) : null;
+    }
+
+    function trainingEffect(a) {
+        const values = [
+            a.aerobic_te != null ? `aerobic ${a.aerobic_te.toFixed(1)}` : null,
+            a.anaerobic_te != null ? `anaerobic ${a.anaerobic_te.toFixed(1)}` : null,
+        ].filter(Boolean).join(' | ');
+        const label = code(a.te_label);
+        if (label && values) return `${label} (${values})`;
+        return label || values || null;
+    }
+
+    function sleep(g) {
+        if (g.sleep_s == null) return null;
+        const extra = [g.sleep_score, code(g.sleep_label)].filter(v => v != null).join(', ');
+        return extra ? `${duration(g.sleep_s)} (${extra})` : duration(g.sleep_s);
+    }
+
+    function hrv(g) {
+        if (g.hrv_ms == null) return null;
+        const status = code(g.hrv_status);
+        return status ? `${g.hrv_ms} ms (${status})` : `${g.hrv_ms} ms`;
+    }
+
+    // Garmin dates a night by the day you woke up.
+    function goingInHeading(goingIn, session, now = Date.now()) {
+        if (!goingIn || !goingIn.night) return 'Going in';
+        return goingIn.night === session.local_date ? 'Going in (last night)' : `Going in (${dateLabel(goingIn.night, now)})`;
+    }
+
+    function sessionTitle(session) {
+        if (session.kind === 'activity') return activityName(session.activity_type);
+        return session.title || 'Workout';
+    }
+
+    function sessionWhen(session, now = Date.now()) {
+        return `${dateLabel(session.start_time, now)} | ${timeLabel(session.start_time)}–${timeLabel(session.end_time)} (${duration(session.duration_s)})`;
+    }
+
+    // Volume counts working sets of weighted lifts only (a timed warm-up is not part of it).
+    function volumeLine(session, exercises) {
+        const sets = exercises.filter(e => e.type === 'weight_reps')
+            .reduce((n, e) => n + e.sets.filter(s => s.type !== 'warmup').length, 0);
+        if (!session.volume_kg || !sets) return null;
+        return `Working volume: ${kg(session.volume_kg)} (${sets} ${sets === 1 ? 'set' : 'sets'})`;
+    }
+
+    function pace(metres, seconds) {
+        if (metres == null || seconds == null || metres < 100) return null;
+        const perKm = Math.round(seconds / (metres / 1000));
+        return `${Math.floor(perKm / 60)}:${pad(perKm % 60)} /km`;
+    }
+
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    function listRow(session, now = Date.now()) {
+        const parts = [duration(session.duration_s)];
+        if (session.kind === 'lift') {
+            if (session.exercise_count) parts.push(plural(session.exercise_count, 'exercise'));
+            if (session.volume_kg) parts.push(kg(session.volume_kg));
+            parts.push(session.paired_id === null ? 'no watch' : null);
+        } else if (session.distance_m != null) {
+            parts.push(distance(session.distance_m));
+        }
+        if (session.avg_hr != null) parts.push(`avg HR ${session.avg_hr}`);
+        const figures = parts.filter(Boolean).map(together);
+        return { date: dateLabel(session.start_time, now), summary: [sessionTitle(session), ...figures].join(' | ') };
     }
 
     const text = {
-        compare, set, setCount, kg, duration, activityName, dateLabel, timeLabel,
+        compare, set, setLines, setCount, kg, duration, activityName, dateLabel, timeLabel,
         bodyState, needsRefresh, statusLines, historyLine, footer,
+        zones, code, trainingEffect, sleep, hrv, goingInHeading, sessionTitle, sessionWhen, volumeLine, pace, listRow,
     };
 
-    // The view comes in the next step.
-    function show() {}
-    function resume() {}
+    // ---- The view ----
+    // Static containers are found by id; everything inside them is built here with
+    // createElement and textContent.
 
-    return { text, show, resume };
+    const TABS = ['session', 'lifts', 'week'];
+    const TAB_KEY = 'habitual_training_tab'; // this device only, never synced
+    const LIST_STEP = 10;
+    const $ = id => document.getElementById(id);
+
+    let ready = false;
+    let status = null; // the last status the Worker sent
+    let latest = null; // { detail, session } of the newest session
+    let shownId = null; // the session in the panel
+    let list = []; // sessions loaded so far, newest first
+    let next = null; // marker for the next page of sessions
+    let listShown = LIST_STEP;
+    let loadingMore = false;
+    let sessionHeading = null; // focused when an earlier session opens
+
+    function el(tag, className, content) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (content != null) node.textContent = content;
+        return node;
+    }
+
+    function button(className, label, onClick) {
+        const node = el('button', className, label);
+        node.type = 'button';
+        node.addEventListener('click', onClick);
+        return node;
+    }
+
+    function savedTab() {
+        try {
+            const tab = localStorage.getItem(TAB_KEY);
+            return TABS.includes(tab) ? tab : 'session';
+        } catch {
+            return 'session';
+        }
+    }
+
+    function selectTab(name, moveFocus) {
+        for (const tab of TABS) {
+            const on = tab === name;
+            const control = $(`training-tab-${tab}`);
+            control.classList.toggle('active', on);
+            control.setAttribute('aria-selected', String(on));
+            control.setAttribute('tabindex', on ? '0' : '-1');
+            $(`training-panel-${tab}`).classList.toggle('hidden', !on);
+            if (on && moveFocus) control.focus();
+        }
+        try {
+            localStorage.setItem(TAB_KEY, name);
+        } catch {
+            // remembering the tab is optional
+        }
+    }
+
+    function setUp() {
+        if (ready) return;
+        ready = true;
+        TABS.forEach((name, i) => {
+            const control = $(`training-tab-${name}`);
+            control.addEventListener('click', () => selectTab(name, false));
+            control.addEventListener('keydown', event => {
+                const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+                if (!step) return;
+                event.preventDefault();
+                selectTab(TABS[(i + step + TABS.length) % TABS.length], true);
+            });
+        });
+        $('training-token').addEventListener('submit', saveToken);
+        $('training-forget').addEventListener('click', forgetDevice);
+        $('training-refresh').addEventListener('click', () => load());
+        TrainingData.onUnauthorized(() => {
+            clearView();
+            renderTokenBox(true);
+        });
+        selectTab(savedTab(), false);
+    }
+
+    function clearView() {
+        latest = null;
+        shownId = null;
+        list = [];
+        next = null;
+        $('training-session').replaceChildren();
+        $('training-list').replaceChildren();
+        renderStatus([], null, '');
+    }
+
+    // ---- Token ----
+
+    function renderTokenBox(refused) {
+        setUp();
+        $('training-token').classList.remove('hidden');
+        $('training-main').classList.add('hidden');
+        $('training-refresh').classList.add('hidden');
+        $('training-token-message').textContent = refused ? 'That token was refused. Paste the current one.' : '';
+    }
+
+    function saveToken(event) {
+        event.preventDefault();
+        const input = $('training-token-input');
+        if (!TrainingData.setToken(input.value)) {
+            $('training-token-message').textContent = "That doesn't look like a training token.";
+            return;
+        }
+        input.value = '';
+        show();
+    }
+
+    function forgetDevice() {
+        if (!confirm('Forget the training token and saved data on this device?')) return;
+        TrainingData.forget();
+        clearView();
+        renderTokenBox(false);
+    }
+
+    // ---- Status and footer ----
+
+    function renderStatus(lines, history, footerText) {
+        const box = $('training-status');
+        const all = history ? [...lines, history] : lines;
+        box.replaceChildren(...all.map(line => el('p', 'training-status-line', line)));
+        box.classList.toggle('hidden', all.length === 0);
+        $('training-footer-text').textContent = footerText;
+    }
+
+    function showStatus({ failed = false } = {}) {
+        const cache = TrainingData.loadCache();
+        const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+        const lines = text.statusLines({ online, failed, savedAt: cache && cache.saved_at, status });
+        renderStatus(lines, text.historyLine(status), status ? footer(status) : '');
+    }
+
+    // ---- One session ----
+
+    function metric(label, value) {
+        if (value == null) return null;
+        const row = el('p', 'training-metric');
+        row.append(el('span', 'training-metric-label', `${label}: `), value);
+        return row;
+    }
+
+    const note = message => el('p', 'training-note', message);
+    const signed = n => (n > 0 ? `+${n}` : n < 0 ? `${MINUS}${-n}` : '0');
+
+    function exerciseBlock(exercise) {
+        const block = el('div', 'training-exercise');
+        const title = el('h4', 'training-exercise-title');
+        title.append(el('span', 'training-exercise-name', exercise.title || 'Exercise'));
+        const change = text.compare(exercise.compare);
+        if (change) {
+            const compared = el('span', 'training-compare');
+            const visible = el('span', null, change.text);
+            visible.setAttribute('aria-hidden', 'true');
+            compared.append(visible, el('span', 'visually-hidden', change.spoken));
+            title.append(' ', compared);
+        }
+        block.append(title);
+        const lines = text.setLines(exercise.sets, exercise.type);
+        if (lines.warmup) block.append(el('p', 'training-sets training-warmups', lines.warmup));
+        if (lines.working) block.append(el('p', 'training-sets', lines.working));
+        block.append(el('p', 'training-set-count', text.setCount(exercise.sets)));
+        return block;
+    }
+
+    function sessionCard(detail, session) {
+        const card = el('section', 'training-card');
+        const heading = el('h3', 'training-card-title training-session-title');
+        heading.setAttribute('tabindex', '-1');
+        sessionHeading = heading;
+        heading.append(el('span', 'training-session-name', text.sessionTitle(session)), ' ',
+            el('span', 'training-session-when', text.sessionWhen(session)));
+        card.append(heading);
+        if (session.notes) card.append(el('p', 'training-notes', session.notes));
+        for (const exercise of detail.exercises) card.append(exerciseBlock(exercise));
+        const volume = text.volumeLine(session, detail.exercises);
+        if (volume) card.append(el('p', 'training-volume', volume));
+        return card;
+    }
+
+    function garminCard(detail, session, current) {
+        const card = el('section', 'training-card');
+        card.append(el('h3', 'training-card-title', 'Garmin metrics'));
+        const garmin = current && current.garmin;
+        const notSetUp = Boolean(garmin && !garmin.configured);
+        const failing = Boolean(garmin && garmin.last_error && garmin.last_error !== 'garmin_key_rejected');
+        const a = detail.activity;
+        if (a) {
+            const distanceShown = a.distance_m != null && a.distance_m >= 100;
+            card.append(...[
+                metric('Avg HR', a.avg_hr != null ? `${a.avg_hr} bpm` : null),
+                metric('Max HR', a.max_hr != null ? `${a.max_hr} bpm` : null),
+                distanceShown ? metric('Distance', distance(a.distance_m)) : null,
+                distanceShown ? metric('Pace', pace(a.distance_m, a.duration_s)) : null,
+                metric('Training effect', trainingEffect(a)),
+                metric('Calories burned', a.calories != null ? `${Math.round(a.calories)} kcal` : null),
+                metric('Body Battery', a.bb_change != null ? signed(a.bb_change) : null),
+                metric('HR zones', zones(a.zones_s)),
+            ].filter(Boolean));
+        } else if (notSetUp) {
+            card.append(note("Garmin isn't set up"));
+        } else if (failing) {
+            card.append(note('Garmin data unavailable right now'));
+        } else {
+            const state = bodyState(session, detail, Date.now());
+            card.append(note(state === 'waiting' ? 'Waiting for your watch to sync' : 'No watch recording'));
+        }
+        const g = detail.going_in;
+        const figures = g && [g.sleep_s, g.hrv_ms, g.resting_hr, g.bb_at_wake].some(v => v != null);
+        if (notSetUp && !figures) return card;
+
+        card.append(el('h4', 'training-subtitle', goingInHeading(g, session)));
+        if (figures) {
+            card.append(...[
+                metric('Sleep', sleep(g)),
+                metric('HRV', hrv(g)),
+                metric('Resting HR', g.resting_hr != null ? `${g.resting_hr} bpm` : null),
+                metric('Body Battery at wake', g.bb_at_wake != null ? String(g.bb_at_wake) : null),
+            ].filter(Boolean));
+        } else {
+            card.append(note(failing ? 'Garmin data unavailable right now' : 'No recovery data for this session'));
+        }
+        return card;
+    }
+
+    function renderSession(detail, session, { isLatest, status: current = status } = {}) {
+        setUp();
+        shownId = session.id;
+        if (isLatest) latest = { detail, session };
+        const parts = [];
+        if (!isLatest) parts.push(button('training-back', '← Back to latest', backToLatest));
+        parts.push(sessionCard(detail, session), garminCard(detail, session, current));
+        $('training-session').replaceChildren(...parts);
+        if (list.length) drawList();
+    }
+
+    function backToLatest() {
+        if (latest) renderSession(latest.detail, latest.session, { isLatest: true });
+        else load();
+    }
+
+    async function openSession(session) {
+        const cached = (TrainingData.loadCache() || { details: {} }).details[session.id];
+        if (cached) {
+            renderSession(cached, session, { isLatest: false });
+            focusSession(session);
+        } else {
+            shownId = session.id;
+            sessionHeading = null;
+            $('training-session').replaceChildren(button('training-back', '← Back to latest', backToLatest), note('Loading…'));
+            focusSession(session);
+        }
+        const reply = await TrainingData.fetchSession(session.id);
+        if (reply.ok) {
+            TrainingData.cacheDetail(session.id, reply.data);
+            if (shownId === session.id) {
+                renderSession(reply.data, session, { isLatest: false });
+                if (!cached) focusSession(session);
+            }
+        } else if (!cached && shownId === session.id && reply.error !== 'unauthorized') {
+            $('training-session').replaceChildren(button('training-back', '← Back to latest', backToLatest),
+                note("Couldn't open that session. Try again when you're online."));
+        }
+    }
+
+    function focusSession(session) {
+        const root = $('training-session');
+        if (root.scrollIntoView) root.scrollIntoView({ block: 'start' });
+        if (sessionHeading && shownId === session.id) sessionHeading.focus();
+    }
+
+    // ---- Earlier sessions ----
+
+    function renderList(sessions, nextMarker) {
+        setUp();
+        list = sessions;
+        next = nextMarker;
+        listShown = LIST_STEP;
+        drawList();
+    }
+
+    function drawList() {
+        const root = $('training-list');
+        const rows = list.filter(s => s.id !== shownId);
+        if (!rows.length) {
+            root.replaceChildren();
+            return;
+        }
+        const items = el('ul', 'training-rows');
+        for (const session of rows.slice(0, listShown)) {
+            const row = listRow(session);
+            const control = button('training-row', null, () => openSession(session));
+            control.append(el('span', 'training-row-date', row.date), el('span', 'training-row-summary', row.summary));
+            const item = el('li');
+            item.append(control);
+            items.append(item);
+        }
+        root.replaceChildren(el('h3', 'training-section-title', 'Session history'), items);
+        if (rows.length > listShown || next) root.append(button('training-more', 'Show more', showMore));
+    }
+
+    async function showMore() {
+        listShown += LIST_STEP;
+        if (list.filter(s => s.id !== shownId).length >= listShown || !next) {
+            drawList();
+            return;
+        }
+        if (loadingMore) return;
+        loadingMore = true;
+        try {
+            const reply = await TrainingData.fetchSessions(next);
+            if (reply.ok) {
+                list = list.concat(reply.data.sessions);
+                next = reply.data.next;
+            }
+        } finally {
+            loadingMore = false;
+            drawList();
+        }
+    }
+
+    // ---- Loading ----
+
+    function renderCache() {
+        const cache = TrainingData.loadCache();
+        if (!cache) return false;
+        status = cache.status || status;
+        if (cache.list) {
+            list = cache.list.sessions;
+            next = cache.list.next;
+            const first = list[0];
+            if (first && cache.details[first.id]) renderSession(cache.details[first.id], first, { isLatest: true });
+            drawList();
+        }
+        showStatus();
+        return Boolean(cache.list);
+    }
+
+    async function load() {
+        try {
+            const [statusReply, listReply] = await Promise.all([TrainingData.fetchStatus(), TrainingData.fetchSessions()]);
+            if (statusReply.error === 'unauthorized' || listReply.error === 'unauthorized') return;
+            if (statusReply.ok) {
+                status = statusReply.data;
+                TrainingData.cacheStatus(status);
+            }
+            if (listReply.ok) {
+                TrainingData.cacheList(listReply.data);
+                const viewingLatest = shownId === null || (latest && shownId === latest.session.id);
+                list = listReply.data.sessions;
+                next = listReply.data.next;
+                listShown = LIST_STEP;
+                const first = list[0];
+                if (!first) {
+                    $('training-session').replaceChildren(note('No sessions yet. They appear here after Hevy or your watch syncs.'));
+                } else {
+                    const reply = await TrainingData.fetchSession(first.id);
+                    if (reply.ok) {
+                        TrainingData.cacheDetail(first.id, reply.data);
+                        if (viewingLatest) renderSession(reply.data, first, { isLatest: true });
+                        else latest = { detail: reply.data, session: first };
+                    }
+                }
+                drawList();
+            }
+            showStatus({ failed: !statusReply.ok || !listReply.ok });
+        } catch {
+            renderStatus(['Something went wrong showing your training'], null, $('training-footer-text').textContent);
+        }
+    }
+
+    function show() {
+        setUp();
+        if (!TrainingData.getToken()) {
+            renderTokenBox(false);
+            return;
+        }
+        $('training-token').classList.add('hidden');
+        $('training-main').classList.remove('hidden');
+        $('training-refresh').classList.remove('hidden');
+        if (!renderCache()) $('training-session').replaceChildren(note('Loading…'));
+        load();
+    }
+
+    // Coming back to the app: the same as opening the view (the next step adds the waiting check).
+    function resume() {
+        show();
+    }
+
+    return { text, show, resume, renderSession, renderList, renderTokenBox, renderStatus };
 })();

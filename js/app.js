@@ -149,6 +149,13 @@
         document.getElementById('view-training').classList.toggle('hidden', view !== 'training');
 
         if (view === 'archive') renderArchivedList();
+        if (view === 'training') {
+            try {
+                Training.show();
+            } catch (e) {
+                // the Training view must never stop the habits working
+            }
+        }
     }
 
     // --- Date ---

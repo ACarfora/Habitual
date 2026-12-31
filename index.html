@@ -153,9 +153,47 @@
 
             <!-- Training View -->
             <section class="training-view hidden" id="view-training">
-                <div class="training-placeholder">
-                    <h2 class="training-title">Training</h2>
-                    <p class="training-desc">Your Hevy and Garmin dashboard is being built.</p>
+                <div class="training-header">
+                    <h2 class="training-title">Training.</h2>
+                    <button type="button" class="training-refresh" id="training-refresh" aria-label="Refresh">
+                        <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+                    </button>
+                </div>
+
+                <div class="training-status hidden" id="training-status" role="status" aria-live="polite"></div>
+
+                <form class="training-card training-token hidden" id="training-token">
+                    <label class="training-card-title" for="training-token-input">Training token</label>
+                    <p class="training-note">Paste the read-only token for your training data. It stays on this device.</p>
+                    <div class="training-token-row">
+                        <input type="password" id="training-token-input" class="training-token-input" autocomplete="off" spellcheck="false">
+                        <button type="submit" class="training-button">Save</button>
+                    </div>
+                    <p class="training-token-message" id="training-token-message" role="alert"></p>
+                </form>
+
+                <div class="training-main" id="training-main">
+                    <div class="archive-toggle training-tabs" role="tablist" aria-label="Training views">
+                        <button type="button" class="archive-toggle-btn training-tab active" role="tab" id="training-tab-session" aria-controls="training-panel-session" aria-selected="true">Session</button>
+                        <button type="button" class="archive-toggle-btn training-tab" role="tab" id="training-tab-lifts" aria-controls="training-panel-lifts" aria-selected="false" tabindex="-1">Lifts</button>
+                        <button type="button" class="archive-toggle-btn training-tab" role="tab" id="training-tab-week" aria-controls="training-panel-week" aria-selected="false" tabindex="-1">Week</button>
+                    </div>
+
+                    <div class="training-panel" id="training-panel-session" role="tabpanel" aria-labelledby="training-tab-session">
+                        <div class="training-session" id="training-session"></div>
+                        <div class="training-list" id="training-list"></div>
+                    </div>
+                    <div class="training-panel hidden" id="training-panel-lifts" role="tabpanel" aria-labelledby="training-tab-lifts">
+                        <p class="training-note">Your main lifts arrive in the next update.</p>
+                    </div>
+                    <div class="training-panel hidden" id="training-panel-week" role="tabpanel" aria-labelledby="training-tab-week">
+                        <p class="training-note">This week against last week arrives in the next update.</p>
+                    </div>
+
+                    <div class="training-footer">
+                        <span id="training-footer-text"></span>
+                        <button type="button" class="training-link" id="training-forget">Forget this device</button>
+                    </div>
                 </div>
             </section>
         </main>
@@ -181,6 +219,8 @@
     <script src="js/quotes.js?v=6"></script>
     <script src="js/storage.js?v=6"></script>
     <script src="js/sync.js?v=6"></script>
+    <script src="js/training-data.js?v=6"></script>
+    <script src="js/training.js?v=6"></script>
     <script src="js/app.js?v=6"></script>
 </body>
 </html>
