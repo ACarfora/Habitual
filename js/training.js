@@ -326,6 +326,10 @@ const Training = (() => {
     let listShown = LIST_STEP;
     let loadingMore = false;
     let sessionHeading = null; // focused when an earlier session opens
+    let generation = 0; // each opening counts up; replies for an older one are not drawn
+    let lastAskedAt = null; // when this page last asked the Worker to check Hevy and Garmin (memory only)
+    let checkedAt = null; // set when the Worker had already just checked, for the footer
+    let refreshing = false;
 
     function el(tag, className, content) {
         const node = document.createElement(tag);
@@ -382,11 +386,16 @@ const Training = (() => {
         });
         $('training-token').addEventListener('submit', saveToken);
         $('training-forget').addEventListener('click', forgetDevice);
-        $('training-refresh').addEventListener('click', () => load());
+        $('training-refresh').addEventListener('click', refreshNow);
         TrainingData.onUnauthorized(() => {
+            generation += 1;
             clearView();
             renderTokenBox(true);
         });
+        if (typeof window !== 'undefined' && window.addEventListener) {
+            window.addEventListener('online', () => showStatus());
+            window.addEventListener('offline', () => showStatus());
+        }
         selectTab(savedTab(), false);
     }
 
@@ -423,6 +432,7 @@ const Training = (() => {
 
     function forgetDevice() {
         if (!confirm('Forget the training token and saved data on this device?')) return;
+        generation += 1;
         TrainingData.forget();
         clearView();
         renderTokenBox(false);
@@ -438,11 +448,19 @@ const Training = (() => {
         $('training-footer-text').textContent = footerText;
     }
 
+    const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+
     function showStatus({ failed = false } = {}) {
         const cache = TrainingData.loadCache();
-        const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+        const online = isOnline();
         const lines = text.statusLines({ online, failed, savedAt: cache && cache.saved_at, status });
-        renderStatus(lines, text.historyLine(status), status ? footer(status) : '');
+        const checked = checkedAt == null ? '' : `${SEP}Checked ${timeLabel(new Date(checkedAt).toISOString())}`;
+        renderStatus(lines, text.historyLine(status), status ? footer(status) + checked : '');
+        updateRefreshButton();
+    }
+
+    function updateRefreshButton() {
+        $('training-refresh').disabled = refreshing || !isOnline();
     }
 
     // ---- One session ----
@@ -635,6 +653,9 @@ const Training = (() => {
 
     // ---- Loading ----
 
+    // A reply is drawn only if it belongs to the latest opening and the view is on screen.
+    const current = gen => gen === generation && !$('view-training').classList.contains('hidden');
+
     function renderCache() {
         const cache = TrainingData.loadCache();
         if (!cache) return false;
@@ -650,41 +671,93 @@ const Training = (() => {
         return Boolean(cache.list);
     }
 
-    async function load() {
+    // Reads status, the list and the newest session; saves each, and draws them if still current.
+    // Returns the sessions read (or null), or { unauthorized } / { stale }.
+    async function read(gen) {
+        const [statusReply, listReply] = await Promise.all([TrainingData.fetchStatus(), TrainingData.fetchSessions()]);
+        if (statusReply.error === 'unauthorized' || listReply.error === 'unauthorized') return { unauthorized: true };
+        if (statusReply.ok) TrainingData.cacheStatus(statusReply.data);
+        if (listReply.ok) TrainingData.cacheList(listReply.data);
+        const sessions = listReply.ok ? listReply.data.sessions : null;
+        const first = sessions && sessions[0];
+        let detailReply = null;
+        if (first) {
+            detailReply = await TrainingData.fetchSession(first.id);
+            if (detailReply.error === 'unauthorized') return { unauthorized: true };
+            if (detailReply.ok) TrainingData.cacheDetail(first.id, detailReply.data);
+        }
+        if (!current(gen)) return { stale: true };
+
+        if (statusReply.ok) status = statusReply.data;
+        if (listReply.ok) {
+            const viewingLatest = shownId === null || (latest && shownId === latest.session.id);
+            list = sessions;
+            next = listReply.data.next;
+            listShown = LIST_STEP;
+            if (!first) {
+                latest = null;
+                $('training-session').replaceChildren(note('No sessions yet. They appear here after Hevy or your watch syncs.'));
+            } else if (detailReply.ok) {
+                if (viewingLatest) renderSession(detailReply.data, first, { isLatest: true });
+                else latest = { detail: detailReply.data, session: first };
+            }
+            drawList();
+        }
+        const failed = !statusReply.ok || !listReply.ok || Boolean(detailReply && !detailReply.ok);
+        // Nothing to show and nothing coming: clear 'Loading…' and let the status line explain.
+        if (failed && !latest && shownId === null) $('training-session').replaceChildren();
+        showStatus({ failed });
+        return { sessions };
+    }
+
+    // Asks the Worker to check Hevy and Garmin now, then reads again whatever it answers.
+    async function askAndRead(gen) {
+        lastAskedAt = Date.now();
+        const reply = await TrainingData.refresh();
+        if (reply.error === 'unauthorized') return;
+        checkedAt = reply.ok && reply.data.started === false ? Date.now() : null;
+        await read(gen);
+    }
+
+    async function run(gen, work) {
         try {
-            const [statusReply, listReply] = await Promise.all([TrainingData.fetchStatus(), TrainingData.fetchSessions()]);
-            if (statusReply.error === 'unauthorized' || listReply.error === 'unauthorized') return;
-            if (statusReply.ok) {
-                status = statusReply.data;
-                TrainingData.cacheStatus(status);
-            }
-            if (listReply.ok) {
-                TrainingData.cacheList(listReply.data);
-                const viewingLatest = shownId === null || (latest && shownId === latest.session.id);
-                list = listReply.data.sessions;
-                next = listReply.data.next;
-                listShown = LIST_STEP;
-                const first = list[0];
-                if (!first) {
-                    $('training-session').replaceChildren(note('No sessions yet. They appear here after Hevy or your watch syncs.'));
-                } else {
-                    const reply = await TrainingData.fetchSession(first.id);
-                    if (reply.ok) {
-                        TrainingData.cacheDetail(first.id, reply.data);
-                        if (viewingLatest) renderSession(reply.data, first, { isLatest: true });
-                        else latest = { detail: reply.data, session: first };
-                    }
-                }
-                drawList();
-            }
-            showStatus({ failed: !statusReply.ok || !listReply.ok });
+            await work();
         } catch {
-            renderStatus(['Something went wrong showing your training'], null, $('training-footer-text').textContent);
+            if (current(gen)) renderStatus(['Something went wrong showing your training'], null, $('training-footer-text').textContent);
         }
     }
 
+    // Opening: read, and if a lift from the last 24 hours is still waiting for the watch, ask once.
+    function load(gen) {
+        return run(gen, async () => {
+            const result = await read(gen);
+            if (!result.sessions) return;
+            if (text.needsRefresh(result.sessions, Date.now(), lastAskedAt)) await askAndRead(gen);
+        });
+    }
+
+    // The refresh button: ask the Worker, unless this page asked in the last minute; then only read.
+    async function refreshNow() {
+        if (refreshing || !isOnline()) return;
+        const gen = ++generation;
+        refreshing = true;
+        updateRefreshButton();
+        try {
+            await run(gen, async () => {
+                const recent = lastAskedAt != null && Date.now() - lastAskedAt < REFRESH_GAP_MS;
+                if (recent) await read(gen);
+                else await askAndRead(gen);
+            });
+        } finally {
+            refreshing = false;
+            updateRefreshButton();
+        }
+    }
+
+    // Switching to the Training view: the saved copy at once, then the Worker.
     function show() {
         setUp();
+        const gen = ++generation;
         if (!TrainingData.getToken()) {
             renderTokenBox(false);
             return;
@@ -692,13 +765,21 @@ const Training = (() => {
         $('training-token').classList.add('hidden');
         $('training-main').classList.remove('hidden');
         $('training-refresh').classList.remove('hidden');
-        if (!renderCache()) $('training-session').replaceChildren(note('Loading…'));
-        load();
+        if (!renderCache()) {
+            $('training-session').replaceChildren(note('Loading…'));
+            updateRefreshButton();
+        }
+        load(gen);
     }
 
-    // Coming back to the app: the same as opening the view (the next step adds the waiting check).
+    // Coming back to the app while on Training: read again, keeping whatever session is open.
     function resume() {
-        show();
+        const onScreen = latest !== null || list.length > 0;
+        if (!TrainingData.getToken() || !onScreen) {
+            show();
+            return;
+        }
+        load(++generation);
     }
 
     return { text, show, resume, renderSession, renderList, renderTokenBox, renderStatus };

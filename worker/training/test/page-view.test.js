@@ -21,9 +21,9 @@ class FixedDate extends Date {
     static now() { return NOW; }
 }
 
-function page({ storage = fakeStorage(), fetch = fakeFetch() } = {}) {
+function page({ storage = fakeStorage(), fetch = fakeFetch(), navigator = { onLine: true } } = {}) {
     const document = fakeDocument(IDS);
-    const { Training, TrainingData } = loadPage(['js/training-data.js', 'js/training.js'], { document, localStorage: storage, fetch, Date: FixedDate });
+    const { Training, TrainingData } = loadPage(['js/training-data.js', 'js/training.js'], { document, localStorage: storage, fetch, navigator, Date: FixedDate });
     const $ = id => document.getElementById(id);
     const buttons = id => $(id).all().filter(n => n.tagName === 'BUTTON');
     return { Training, TrainingData, document, storage, fetch, $, buttons };
@@ -282,4 +282,188 @@ test('renderStatus shows the lines and the history note', () => {
     Training.renderStatus([], null, '');
     assert.equal($('training-status').textContent, '');
     assert.ok($('training-status').classList.contains('hidden'));
+});
+
+// ---- Opening the view: cache first, then the Worker, then a refresh only when a lift is waiting ----
+
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setTimeout(r, 0)); };
+const answer = (request, handler) => { const a = handler(request); request.respond(a.status, a.body); };
+const pending = fetch => fetch.requests.filter(r => !r.answered);
+const answerAll = (fetch, handler) => { for (const r of pending(fetch)) { r.answered = true; answer(r, handler); } };
+const count = (fetch, path) => fetch.requests.filter(r => new URL(r.url).pathname === path).length;
+
+// A stand-in Worker. `sync` is the reply to POST /sync.
+function worker({ sessions, details = {}, status = STATUS(), sync = { started: true }, code = 200 } = {}) {
+    return ({ url }) => {
+        if (code !== 200) return { status: code, body: { error: 'x' } };
+        const path = new URL(url).pathname;
+        if (path === '/sync') return { status: 200, body: sync };
+        if (path === '/status') return { status: 200, body: status };
+        if (path === '/sessions') return { status: 200, body: { sessions, next: null } };
+        const id = path.split('/sessions/')[1];
+        return details[id] ? { status: 200, body: details[id] } : { status: 404, body: {} };
+    };
+}
+
+const paired = () => { const d = liftDetail(); return { sessions: [d.session], details: { [d.session.id]: d } }; };
+const waitingLift = () => {
+    const d = liftDetail({ session: { paired_id: null, start_time: ago(2 * HOUR), end_time: ago(HOUR) }, activity: null });
+    return { sessions: [d.session], details: { [d.session.id]: d } };
+};
+
+function opened(server, options = {}) {
+    const storage = options.storage || fakeStorage();
+    storage.setItem('habitual_training_token', TOKEN);
+    const fetch = fakeFetch(options.manual ? null : server);
+    return { fetch, storage, ...page({ fetch, storage, navigator: options.navigator }) };
+}
+
+test('no token shows the token box and makes no request', () => {
+    const fetch = fakeFetch(() => null);
+    const { Training, $ } = page({ fetch });
+    Training.resume();
+    assert.ok(!$('training-token').classList.contains('hidden'));
+    assert.equal(fetch.requests.length, 0);
+});
+
+test('cache renders before the network replies', async () => {
+    const first = opened(worker(paired()));
+    first.Training.show();
+    await settle();
+    const { Training, $, fetch } = opened(worker(paired()), { storage: first.storage, manual: true });
+    Training.show();
+    assert.match($('training-session').textContent, /Squat \(Barbell\)/);
+    while (pending(fetch).length) { answerAll(fetch, worker(paired())); await settle(); }
+});
+
+test('with no saved copy the panel says Loading… until the Worker replies', async () => {
+    const { Training, $, fetch } = opened(worker(paired()), { manual: true });
+    Training.show();
+    assert.equal($('training-session').textContent, 'Loading…');
+    while (pending(fetch).length) { answerAll(fetch, worker(paired())); await settle(); }
+    assert.match($('training-session').textContent, /Squat/);
+});
+
+test('refreshes once when a lift is waiting, then re-reads', async () => {
+    const { Training, fetch } = opened(worker(waitingLift()));
+    Training.show();
+    await settle();
+    assert.equal(count(fetch, '/sync'), 1);
+    assert.equal(fetch.requests.find(r => new URL(r.url).pathname === '/sync').options.method, 'POST');
+    assert.equal(count(fetch, '/status'), 2);
+    assert.equal(count(fetch, '/sessions'), 2);
+});
+
+test('does not refresh when nothing is waiting', async () => {
+    const { Training, fetch } = opened(worker(paired()));
+    Training.show();
+    await settle();
+    assert.equal(count(fetch, '/sync'), 0);
+    assert.equal(count(fetch, '/status'), 1);
+});
+
+test('a second show within 60 seconds does not refresh again', async () => {
+    const { Training, fetch } = opened(worker(waitingLift()));
+    Training.show();
+    await settle();
+    Training.resume();
+    await settle();
+    assert.equal(count(fetch, '/sync'), 1);
+    assert.equal(count(fetch, '/status'), 3);
+});
+
+test('a late reply from an older generation is not rendered', async () => {
+    const older = liftDetail({ session: { id: 'h-old', title: 'Older reply' } });
+    const newer = liftDetail({ session: { id: 'h-new', title: 'Newer reply' } });
+    const oldServer = worker({ sessions: [older.session], details: { 'h-old': older } });
+    const newServer = worker({ sessions: [newer.session], details: { 'h-new': newer } });
+    const { Training, $, fetch } = opened(null, { manual: true });
+    Training.show();
+    const firstBatch = pending(fetch);
+    firstBatch.forEach(r => { r.answered = true; });
+    Training.resume();
+    while (pending(fetch).length) { answerAll(fetch, newServer); await settle(); }
+    firstBatch.forEach(r => answer(r, oldServer));
+    await settle();
+    while (pending(fetch).length) { answerAll(fetch, oldServer); await settle(); }
+    assert.match($('training-session').textContent, /Newer reply/);
+    assert.doesNotMatch($('training-session').textContent + $('training-list').textContent, /Older reply/);
+});
+
+test('a reply arriving while the view is hidden is not rendered', async () => {
+    const { Training, $, fetch } = opened(null, { manual: true });
+    Training.show();
+    $('view-training').classList.add('hidden');
+    while (pending(fetch).length) { answerAll(fetch, worker(paired())); await settle(); }
+    assert.doesNotMatch($('training-session').textContent, /Squat/);
+});
+
+test('a refused token shows the refused copy', async () => {
+    const { Training, $ } = opened(worker({ code: 401 }));
+    Training.show();
+    await settle();
+    assert.ok(!$('training-token').classList.contains('hidden'));
+    assert.equal($('training-token-message').textContent, 'That token was refused. Paste the current one.');
+});
+
+test('an exception shows the fixed error line', async () => {
+    const { Training, TrainingData, $ } = opened(worker(paired()));
+    TrainingData.fetchStatus = () => { throw new Error('upstream secret text'); };
+    Training.show();
+    await settle();
+    assert.equal($('training-status').textContent, 'Something went wrong showing your training');
+    assert.doesNotMatch($('training-status').textContent, /secret/);
+});
+
+test('the refresh button asks the Worker to check, then re-reads', async () => {
+    const { Training, $, fetch } = opened(worker(paired()));
+    Training.show();
+    await settle();
+    $('training-refresh').click();
+    assert.equal($('training-refresh').disabled, true);
+    await settle();
+    assert.equal($('training-refresh').disabled, false);
+    assert.equal(count(fetch, '/sync'), 1);
+    assert.equal(count(fetch, '/status'), 2);
+});
+
+test('within 60 seconds of asking, the refresh button only re-reads', async () => {
+    const { Training, $, fetch } = opened(worker(waitingLift()));
+    Training.show();
+    await settle();
+    $('training-refresh').click();
+    await settle();
+    assert.equal(count(fetch, '/sync'), 1);
+    assert.equal(count(fetch, '/status'), 3);
+});
+
+test('when the Worker had already just checked, the footer says when it checked', async () => {
+    const { Training, $ } = opened(worker({ ...paired(), sync: { started: false } }));
+    Training.show();
+    await settle();
+    $('training-refresh').click();
+    await settle();
+    assert.match($('training-footer-text').textContent, new RegExp(`Garmin updated .*${D}Checked \\d\\d:\\d\\d$`));
+});
+
+test('the refresh button is disabled offline', async () => {
+    const { Training, $, fetch } = opened(worker(paired()), { navigator: { onLine: false } });
+    Training.show();
+    await settle();
+    assert.equal($('training-refresh').disabled, true);
+    assert.equal(count(fetch, '/sync'), 0);
+});
+
+test('coming back to the app keeps an earlier session open', async () => {
+    const newest = liftDetail({ session: { id: 'h-a', title: 'Newest' } });
+    const earlier = liftDetail({ session: { id: 'h-b', title: 'Earlier', start_time: ago(48 * HOUR), end_time: ago(47 * HOUR) } });
+    const server = worker({ sessions: [newest.session, earlier.session], details: { 'h-a': newest, 'h-b': earlier } });
+    const { Training, $, buttons } = opened(server);
+    Training.show();
+    await settle();
+    buttons('training-list').find(b => b.textContent.includes('Earlier')).click();
+    await settle();
+    Training.resume();
+    await settle();
+    assert.match($('training-session').textContent, /^← Back to latestEarlier/);
 });

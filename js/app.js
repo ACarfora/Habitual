@@ -68,6 +68,16 @@
         newEntryBtn.addEventListener('click', focusHabitInput);
         mobileAddBtn.addEventListener('click', focusHabitInput);
 
+        // Coming back to the app while on Training reads the latest training data again.
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || currentView !== 'training') return;
+            try {
+                Training.resume();
+            } catch (e) {
+                // the Training view must never stop the habits working
+            }
+        });
+
         registerServiceWorker();
     }
 
