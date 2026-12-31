@@ -28,6 +28,10 @@ const Training = (() => {
         return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), weekday: d.getDay() };
     }
 
+    // Between figures and sets: a wide gap either side of a middle dot. The word joiner keeps the
+    // dot on the same line as the figure before it, so a wrapped line never starts with a dot.
+    const SEP = '\u2002\u2060·\u2002';
+
     function dateLabel(value, now = Date.now()) {
         const p = dateParts(value);
         const year = p.year === new Date(now).getFullYear() ? '' : ` ${p.year}`;
@@ -111,7 +115,7 @@ const Training = (() => {
 
     // Warm-ups on one line marked W, working sets on the next: 'W 40×10 · 60×5', '140×5 · 140×3'.
     function setLines(sets, templateType) {
-        const line = list => (list.length ? list.map(s => set(s, templateType)).join(' · ') : null);
+        const line = list => (list.length ? list.map(s => set(s, templateType)).join(SEP) : null);
         const warmup = line(sets.filter(s => s.type === 'warmup'));
         return { warmup: warmup && `W ${warmup}`, working: line(sets.filter(s => s.type !== 'warmup')) };
     }
@@ -206,7 +210,7 @@ const Training = (() => {
             const sameDay = new Date(iso).toDateString() === new Date(now).toDateString();
             return sameDay ? timeLabel(iso) : `${dateLabel(iso, now)}, ${timeLabel(iso)}`;
         };
-        return `Hevy updated ${when(status.hevy.last_success)} · Garmin updated ${when(status.garmin.last_success)}`;
+        return `Hevy updated ${when(status.hevy.last_success)}${SEP}Garmin updated ${when(status.garmin.last_success)}`;
     }
 
     // ---- Session figures ----
@@ -220,7 +224,7 @@ const Training = (() => {
         return Array.from({ length: ZONE_COUNT }, (_, i) => {
             const s = seconds[i];
             return together(`Z${i + 1} ${s == null ? '–' : `${Math.round(s / 60)} min`}`);
-        }).join(' · ');
+        }).join(SEP);
     }
 
     // Garmin's codes in sentence case: 'UNBALANCED' → 'Unbalanced'.
@@ -235,7 +239,7 @@ const Training = (() => {
         const values = [
             a.aerobic_te != null ? `aerobic ${a.aerobic_te.toFixed(1)}` : null,
             a.anaerobic_te != null ? `anaerobic ${a.anaerobic_te.toFixed(1)}` : null,
-        ].filter(Boolean).join(' · ');
+        ].filter(Boolean).join(SEP);
         const label = code(a.te_label);
         if (label && values) return `${label} (${values})`;
         return label || values || null;
@@ -265,7 +269,7 @@ const Training = (() => {
     }
 
     function sessionWhen(session, now = Date.now()) {
-        return `${dateLabel(session.start_time, now)} · ${timeLabel(session.start_time)}–${timeLabel(session.end_time)} (${duration(session.duration_s)})`;
+        return `${dateLabel(session.start_time, now)}${SEP}${timeLabel(session.start_time)}–${timeLabel(session.end_time)} (${duration(session.duration_s)})`;
     }
 
     // Volume counts working sets of weighted lifts only (a timed warm-up is not part of it).
@@ -295,7 +299,7 @@ const Training = (() => {
         }
         if (session.avg_hr != null) parts.push(`avg HR ${session.avg_hr}`);
         const figures = parts.filter(Boolean).map(together);
-        return { date: dateLabel(session.start_time, now), summary: [sessionTitle(session), ...figures].join(' · ') };
+        return { date: dateLabel(session.start_time, now), summary: [sessionTitle(session), ...figures].join(SEP) };
     }
 
     const text = {

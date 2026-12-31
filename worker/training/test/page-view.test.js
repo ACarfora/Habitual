@@ -11,6 +11,8 @@ const IDS = [
 ];
 const HOUR = 3_600_000;
 const TOKEN = 'a'.repeat(40);
+// Between figures: a wide gap, with a word joiner so a line never starts with the dot.
+const D = '\u2002\u2060·\u2002';
 // A fixed clock, well clear of a year change in every time zone the tests run in, so dates
 // read the same whatever day the tests run.
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -80,12 +82,12 @@ test('a lift session: heading, comparison, warm-up and working lines, set count 
     Training.renderSession(liftDetail(), liftDetail().session, { isLatest: true, status: STATUS() });
     const text = $('training-session').textContent;
     assert.match(text, /Strength A/);
-    assert.match(text, /· \d\d:\d\d–\d\d:\d\d \(36 min\)/);
+    assert.match(text, /·\u2002\d\d:\d\d–\d\d:\d\d \(36 min\)/);
     assert.match(text, /Squat \(Barbell\)/);
     assert.match(text, /\+1 rep \(27 Nov\)/);
     assert.match(text, /up 1 rep on last time, Friday 27 November/, 'the full sentence is there for screen readers');
-    assert.match(text, /W 40×10 · 60×5/);
-    assert.match(text, /140×5 · 140×3/);
+    assert.match(text, /W 40×10\u2002\u2060·\u200260×5/);
+    assert.match(text, /140×5\u2002\u2060·\u2002140×3/);
     assert.match(text, /4 sets \(2 warm-up\)/);
     assert.match(text, /5:00/);
     assert.match(text, /Working volume: 3,865 kg \(5 sets\)/);
@@ -96,8 +98,8 @@ test('the Garmin card shows the recording and the night before', () => {
     const { Training, $ } = page();
     Training.renderSession(liftDetail(), liftDetail().session, { isLatest: true, status: STATUS() });
     const text = $('training-session').textContent.replace(/\u00a0/g, ' ');
-    for (const part of ['Garmin metrics', 'Avg HR', '122 bpm', 'Max HR', '162 bpm', 'Training effect', 'Anaerobic capacity (aerobic 2.1 · anaerobic 3.4)',
-        'Calories burned', '294 kcal', 'Body Battery', '−12', 'HR zones', 'Z1 1 min · Z2 10 min · Z3 12 min · Z4 3 min · Z5 0 min',
+    for (const part of ['Garmin metrics', 'Avg HR', '122 bpm', 'Max HR', '162 bpm', 'Training effect', `Anaerobic capacity (aerobic 2.1${D}anaerobic 3.4)`,
+        'Calories burned', '294 kcal', 'Body Battery', '−12', 'HR zones', `Z1 1 min${D}Z2 10 min${D}Z3 12 min${D}Z4 3 min${D}Z5 0 min`,
         'Going in (last night)', 'Sleep', '7h 15 (78, Fair)', 'HRV', '38 ms (Unbalanced)', 'Resting HR', '57 bpm', 'Body Battery at wake', '67']) {
         assert.ok(text.includes(part), part);
     }
@@ -268,15 +270,15 @@ test('show with a token loads the list and the latest session', async () => {
     for (let i = 0; i < 20 && !$('training-session').textContent.includes('Squat'); i++) await new Promise(r => setTimeout(r, 0));
     assert.match($('training-session').textContent, /Squat \(Barbell\)/);
     assert.match($('training-list').textContent, /Session history/);
-    assert.match($('training-footer-text').textContent, /^Hevy updated .* · Garmin updated /);
+    assert.match($('training-footer-text').textContent, /^Hevy updated .*\u2002\u2060·\u2002Garmin updated /);
 });
 
 test('renderStatus shows the lines and the history note', () => {
     const { Training, $ } = page();
-    Training.renderStatus(['Offline · showing data from Tue 1 Dec, 20:00'], 'Garmin history loading', 'Hevy updated 14:07 · Garmin updated 14:07');
+    Training.renderStatus(['Offline · showing data from Tue 1 Dec, 20:00'], 'Garmin history loading', `Hevy updated 14:07${D}Garmin updated 14:07`);
     assert.match($('training-status').textContent, /Offline/);
     assert.match($('training-status').textContent, /Garmin history loading/);
-    assert.equal($('training-footer-text').textContent, 'Hevy updated 14:07 · Garmin updated 14:07');
+    assert.equal($('training-footer-text').textContent, `Hevy updated 14:07${D}Garmin updated 14:07`);
     Training.renderStatus([], null, '');
     assert.equal($('training-status').textContent, '');
     assert.ok($('training-status').classList.contains('hidden'));

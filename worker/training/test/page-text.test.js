@@ -10,6 +10,8 @@ const t = Training.text;
 const local = (...parts) => new Date(...parts).toISOString(); // a moment at that local wall-clock time
 const HOUR = 3_600_000;
 const sp = value => value.replace(/\u00a0/g, ' '); // no-break spaces read as spaces
+// Between figures: a wide gap, with a word joiner so a line never starts with the dot.
+const D = '\u2002\u2060·\u2002';
 const NOW = new Date(2026, 11, 30, 9, 0).getTime(); // a fixed 'now' in 2026
 
 const cmp = (over = {}) => ({
@@ -86,13 +88,13 @@ test('setLines: warm-ups on one line marked W, working sets on the next', () => 
     const w = (kg, reps) => ({ type: 'warmup', weight_kg: kg, reps, rpe: null });
     const n = (kg, reps) => ({ type: 'normal', weight_kg: kg, reps, rpe: null });
     assert.deepEqual(plain(t.setLines([w(40, 10), w(60, 5), w(80, 3), n(140, 5), n(140, 5), n(140, 3)], 'weight_reps')),
-        { warmup: 'W 40×10 · 60×5 · 80×3', working: '140×5 · 140×5 · 140×3' });
-    assert.deepEqual(plain(t.setLines([n(75, 5), n(75, 5)], 'weight_reps')), { warmup: null, working: '75×5 · 75×5' });
+        { warmup: `W 40×10${D}60×5${D}80×3`, working: `140×5${D}140×5${D}140×3` });
+    assert.deepEqual(plain(t.setLines([n(75, 5), n(75, 5)], 'weight_reps')), { warmup: null, working: `75×5${D}75×5` });
     assert.deepEqual(plain(t.setLines([w(20, 10)], 'weight_reps')), { warmup: 'W 20×10', working: null });
     assert.deepEqual(plain(t.setLines([{ type: 'normal', duration_s: 300 }], 'duration')), { warmup: null, working: '5:00' });
     assert.deepEqual(plain(t.setLines([], 'weight_reps')), { warmup: null, working: null });
     // Drop and failure sets are working sets.
-    assert.equal(t.setLines([{ type: 'dropset', weight_kg: 50, reps: 8 }, { type: 'failure', weight_kg: 50, reps: 6 }], 'weight_reps').working, '50×8 · 50×6');
+    assert.equal(t.setLines([{ type: 'dropset', weight_kg: 50, reps: 8 }, { type: 'failure', weight_kg: 50, reps: 6 }], 'weight_reps').working, `50×8${D}50×6`);
 });
 
 test('setCount', () => {
@@ -240,19 +242,19 @@ test('historyLine', () => {
 
 test('footer', () => {
     const now = new Date(2026, 11, 30, 9, 0).getTime();
-    assert.equal(t.footer(status(), now), `Hevy updated 07:07 · Garmin updated ${t.dateLabel(local(2026, 11, 29, 22, 37), now)}, 22:37`);
-    assert.equal(t.footer(status({ hevy: { last_success: null }, garmin: { last_success: null } }), now), 'Hevy updated never · Garmin updated never');
+    assert.equal(t.footer(status(), now), `Hevy updated 07:07${D}Garmin updated ${t.dateLabel(local(2026, 11, 29, 22, 37), now)}, 22:37`);
+    assert.equal(t.footer(status({ hevy: { last_success: null }, garmin: { last_success: null } }), now), `Hevy updated never${D}Garmin updated never`);
 });
 
 test('figures never break across lines: each zone and each list figure keeps its spaces', () => {
-    assert.equal(t.zones([60, 600, 720, 195, 0]), 'Z1\u00a01\u00a0min · Z2\u00a010\u00a0min · Z3\u00a012\u00a0min · Z4\u00a03\u00a0min · Z5\u00a00\u00a0min');
-    assert.equal(t.listRow(lift(), NOW).summary, 'Strength A · 36\u00a0min · 3\u00a0exercises · 3,865\u00a0kg · avg\u00a0HR\u00a0122',
+    assert.equal(t.zones([60, 600, 720, 195, 0]), `Z1\u00a01\u00a0min${D}Z2\u00a010\u00a0min${D}Z3\u00a012\u00a0min${D}Z4\u00a03\u00a0min${D}Z5\u00a00\u00a0min`);
+    assert.equal(t.listRow(lift(), NOW).summary, `Strength A${D}36\u00a0min${D}3\u00a0exercises${D}3,865\u00a0kg${D}avg\u00a0HR\u00a0122`,
         'the title may wrap; the figures may not');
 });
 
 test('zones: minutes in each heart-rate zone, separated by pipes', () => {
-    assert.equal(sp(t.zones([60, 600, 720, 195, 0])), 'Z1 1 min · Z2 10 min · Z3 12 min · Z4 3 min · Z5 0 min');
-    assert.equal(sp(t.zones([null, 600, null, null, null])), 'Z1 – · Z2 10 min · Z3 – · Z4 – · Z5 –');
+    assert.equal(sp(t.zones([60, 600, 720, 195, 0])), `Z1 1 min${D}Z2 10 min${D}Z3 12 min${D}Z4 3 min${D}Z5 0 min`);
+    assert.equal(sp(t.zones([null, 600, null, null, null])), `Z1 –${D}Z2 10 min${D}Z3 –${D}Z4 –${D}Z5 –`);
     assert.equal(t.zones([null, null, null, null, null]), null);
     assert.equal(t.zones(undefined), null);
 });
@@ -268,9 +270,9 @@ test('code: Garmin codes in sentence case', () => {
 
 test('trainingEffect: the label with both values', () => {
     const a = (over = {}) => ({ aerobic_te: 2.1, anaerobic_te: 3.4, te_label: 'ANAEROBIC_CAPACITY', ...over });
-    assert.equal(t.trainingEffect(a()), 'Anaerobic capacity (aerobic 2.1 · anaerobic 3.4)');
-    assert.equal(t.trainingEffect(a({ aerobic_te: 3 })), 'Anaerobic capacity (aerobic 3.0 · anaerobic 3.4)');
-    assert.equal(t.trainingEffect(a({ te_label: null })), 'aerobic 2.1 · anaerobic 3.4');
+    assert.equal(t.trainingEffect(a()), `Anaerobic capacity (aerobic 2.1${D}anaerobic 3.4)`);
+    assert.equal(t.trainingEffect(a({ aerobic_te: 3 })), `Anaerobic capacity (aerobic 3.0${D}anaerobic 3.4)`);
+    assert.equal(t.trainingEffect(a({ te_label: null })), `aerobic 2.1${D}anaerobic 3.4`);
     assert.equal(t.trainingEffect(a({ anaerobic_te: null })), 'Anaerobic capacity (aerobic 2.1)');
     assert.equal(t.trainingEffect(a({ aerobic_te: null, anaerobic_te: null })), 'Anaerobic capacity');
     assert.equal(t.trainingEffect(a({ aerobic_te: null, anaerobic_te: null, te_label: null })), null);
@@ -301,7 +303,7 @@ const lift = (over = {}) => ({
 });
 
 test('sessionWhen: date, times and length', () => {
-    assert.equal(t.sessionWhen(lift(), NOW), 'Tue 1 Dec · 13:54–14:30 (36 min)');
+    assert.equal(t.sessionWhen(lift(), NOW), `Tue 1 Dec${D}13:54–14:30 (36 min)`);
 });
 
 test('sessionTitle: the Hevy title, or the activity name', () => {
@@ -334,13 +336,13 @@ test('pace per kilometre', () => {
 
 test('listRow', () => {
     assert.deepEqual(plain({ ...t.listRow(lift({ start_time: local(2026, 10, 27, 13, 0), title: 'Strength C', duration_s: 3180, exercise_count: 4, volume_kg: 4040, avg_hr: 128 }), NOW), summary: sp(t.listRow(lift({ start_time: local(2026, 10, 27, 13, 0), title: 'Strength C', duration_s: 3180, exercise_count: 4, volume_kg: 4040, avg_hr: 128 }), NOW).summary) }),
-        { date: 'Fri 27 Nov', summary: 'Strength C · 53 min · 4 exercises · 4,040 kg · avg HR 128' });
-    assert.equal(sp(t.listRow(lift({ paired_id: null, avg_hr: null }), NOW).summary), 'Strength A · 36 min · 3 exercises · 3,865 kg · no watch');
-    assert.equal(sp(t.listRow(lift({ exercise_count: 1, volume_kg: 0 }), NOW).summary), 'Strength A · 36 min · 1 exercise · avg HR 122');
+        { date: 'Fri 27 Nov', summary: `Strength C${D}53 min${D}4 exercises${D}4,040 kg${D}avg HR 128` });
+    assert.equal(sp(t.listRow(lift({ paired_id: null, avg_hr: null }), NOW).summary), `Strength A${D}36 min${D}3 exercises${D}3,865 kg${D}no watch`);
+    assert.equal(sp(t.listRow(lift({ exercise_count: 1, volume_kg: 0 }), NOW).summary), `Strength A${D}36 min${D}1 exercise${D}avg HR 122`);
     assert.equal(sp(t.listRow({ kind: 'activity', title: null, activity_type: 'running', start_time: local(2026, 10, 28, 9, 0), duration_s: 1920, distance_m: 5210, avg_hr: 150 }, NOW).summary),
-        'Running · 32 min · 5.21 km · avg HR 150');
+        `Running${D}32 min${D}5.21 km${D}avg HR 150`);
     assert.equal(sp(t.listRow({ kind: 'activity', title: null, activity_type: 'walking', start_time: local(2026, 10, 28, 9, 0), duration_s: 1920, distance_m: null, avg_hr: null }, NOW).summary),
-        'Walking · 32 min');
+        `Walking${D}32 min`);
 });
 
 test('new page files never use innerHTML or insertAdjacentHTML or document.write', () => {
