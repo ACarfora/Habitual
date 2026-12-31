@@ -13,7 +13,7 @@ const ROUTES = [
     { method: 'GET', path: /^\/status$/, handle: ({ env }) => getStatus(env) },
     { method: 'GET', path: /^\/sessions$/, handle: ({ env, query }) => getSessions(env, query) },
     { method: 'GET', path: /^\/sessions\/([^/]+)$/, handle: ({ env, param }) => getSession(env, param) },
-    { method: 'GET', path: /^\/trends$/, handle: ({ env, query }) => getTrends(env, query) },
+    { method: 'GET', path: /^\/trends$/, handle: ({ env }) => getTrends(env) },
     { method: 'POST', path: /^\/sync$/, handle: ({ env, ctx }) => refresh(env, ctx) },
 ];
 

@@ -6,7 +6,7 @@ import { saveWorkouts } from '../src/db.js';
 
 const DAY = 86_400_000;
 
-describe('reading sessions and trends', () => {
+describe('reading sessions', () => {
     let w;
     before(async () => { w = await startWorker(); });
     beforeEach(() => w.clear());
@@ -79,17 +79,6 @@ describe('reading sessions and trends', () => {
         });
     });
 
-    test('trends keep unnamed exercises apart, use the latest name, and cover the period asked for', async () => {
-        const bench = (days, title) => workout({ start: daysAgo(days), exercises: [{ title, sets: [[80, 6]] }] });
-        const custom = workout({ start: daysAgo(2), exercises: [{ title: 'One', sets: [[50, 1]] }, { title: 'Two', sets: [[60, 1]] }] });
-        custom.exercises.forEach(e => { e.exercise_template_id = null; });
-        await save(bench(280, 'Old name'), bench(56, 'Old name'), bench(1, 'New name'), custom);
-        const points = async query => (await read(`/trends${query}`)).body.exercises.find(e => e.template_id === 'BENCH001').points.length;
-        assert.deepEqual([await points('?weeks=52'), await points(''), await points('?weeks=4')], [3, 2, 1]);
-        const { exercises } = (await read('/trends')).body;
-        assert.deepEqual(exercises.map(e => e.title).sort(), ['New name', 'One', 'Two']);
-    });
-
     test('an unknown or malformed session is simply not found', async () => {
         for (const id of ['h-missing', 'missing', 'h-', 'g-1', "h-'%20OR%201=1--", '%E0%A4%A']) {
             assert.equal((await read(`/sessions/${id}`)).status, 404, id);
@@ -111,51 +100,18 @@ describe('reading sessions and trends', () => {
         assert.equal((await r.json()).sessions[0].title, title);
     });
 
-    test('trends give best 1RM per exercise over time, and weekly totals', async () => {
-        await save(
-            workout({ start: daysAgo(3), exercises: [{ sets: [[85, 6]] }] }),
-            workout({ start: daysAgo(10), exercises: [{ sets: [[80, 6]] }, { template: 'ROW', title: 'Row', sets: [[60, 1]] }] }),
-            workout({ start: daysAgo(60), exercises: [{ sets: [[70, 6]] }] }),
-        );
-        const { body } = await read('/trends?weeks=4');
-        const bench = body.exercises.find(e => e.template_id === 'BENCH001');
-        assert.deepEqual(bench.points.map(p => p.e1rm_kg), [96, 102]);
-        assert.ok(bench.points[0].date < bench.points[1].date);
-        assert.equal(body.exercises.length, 2);
-        assert.equal(body.weeks.reduce((n, x) => n + x.sessions, 0), 2);
-        assert.deepEqual(Object.keys(body.weeks[0]).sort(), ['duration_s', 'sessions', 'volume_kg', 'week_start', 'working_sets']);
-        assert.equal((await read('/trends?weeks=12')).body.exercises.find(e => e.template_id === 'BENCH001').points.length, 3);
-    });
-
-    test('the oldest week shown is a whole week', async () => {
-        await save(...Array.from({ length: 40 }, (_, i) => workout({ start: daysAgo(i) })));
-        const { weeks } = (await read('/trends?weeks=4')).body;
-        assert.equal(weeks.length, 4);
-        for (const week of weeks.slice(0, 3)) assert.equal(week.sessions, 7, week.week_start);
-    });
-
-    test('only the offered trend lengths are accepted', async () => {
-        assert.equal((await read('/trends')).status, 200);
-        for (const bad of ['0', '5', '99999', 'x', '-4', '', 'constructor', '__proto__']) assert.equal((await read(`/trends?weeks=${bad}`)).status, 400, bad);
-    });
-
     test('reading stays cheap with years of history', async () => {
         const exercises = Array.from({ length: 7 }, (_, i) => ({ template: `T${i}`, sets: Array(4).fill([80, 6]) }));
         for (let b = 0; b < 75; b++) {
             await save(...Array.from({ length: 10 }, (_, i) => workout({ id: `y${b * 10 + i}`, start: daysAgo((b * 10 + i) * 1.4), exercises })));
         }
-        const { sessionList, sessionDetail, trends } = await import('../src/read.js');
+        const { sessionList, sessionDetail } = await import('../src/read.js');
         const cost = async statements => (await w.DB.batch(statements)).reduce((n, r) => n + r.meta.rows_read, 0);
         const list = await cost(sessionList(w.DB));
         const detail = await cost(sessionDetail(w.DB, { workoutId: 'y400', activityId: null }));
-        const quarter = await cost(trends(w.DB, 12));
-        const year = await cost(trends(w.DB, 52));
         assert.ok(list < 5_000, `list read ${list} rows`);
         // Comparing each exercise with last time (migration 0003) reads its sets a few times over:
         // about 60 rows an exercise, so this session of 7 reads about 950. Over 5,000 a day fit.
         assert.ok(detail < 1_500, `detail read ${detail} rows`);
-        // The free plan allows 5 million rows a day: 250 loads at 20,000, 62 at 80,000.
-        assert.ok(quarter < 20_000, `12 weeks of trends read ${quarter} rows`);
-        assert.ok(year < 80_000, `a year of trends read ${year} rows`);
     });
 });

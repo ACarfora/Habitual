@@ -50,3 +50,54 @@ export function gmtToIso(text) {
     // Same years as msToIso, so a far-off date can never make a row the database refuses.
     return msToIso(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
 }
+
+// ---- Weeks for the weekly view ----
+
+const londonClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/London', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
+// The London date and time of a moment, as { date: 'YYYY-MM-DD', time: 'HH:MM:SS' }.
+function londonParts(ms) {
+    const part = {};
+    for (const { type, value } of londonClock.formatToParts(new Date(ms))) part[type] = value;
+    return { date: `${part.year}-${part.month}-${part.day}`, time: `${part.hour}:${part.minute}:${part.second}` };
+}
+
+// Weeks start on Monday.
+export function londonWeekStart(dateKey) {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 is Sunday
+    return addDays(dateKey, -((weekday + 6) % 7));
+}
+
+// The UTC moment of a London wall-clock time. London is UTC or one hour ahead, so one of
+// those two readings is right. In the repeated autumn hour the earlier (summer-time) one is
+// used; a time in the missing spring hour moves on to the first valid minute.
+export function londonWallClockToIso(dateKey, hhmmss) {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const [h, min, sec] = hhmmss.split(':').map(Number);
+    for (let extra = 0; extra <= 60; extra++) {
+        // The wall-clock time written as if it were UTC, to compare with London's reading.
+        const wall = new Date(Date.UTC(y, m - 1, d, h, min + extra, extra ? 0 : sec)).toISOString();
+        for (const offsetHours of [1, 0]) {
+            const ms = Date.parse(wall) - offsetHours * 3_600_000;
+            const london = londonParts(ms);
+            if (london.date === wall.slice(0, 10) && london.time === wall.slice(11, 19)) return new Date(ms).toISOString();
+        }
+    }
+    return new Date(Date.UTC(y, m - 1, d, h, min, sec)).toISOString(); // never reached: no gap is longer than an hour
+}
+
+// This week (Monday 00:00 London until now) and last week (Monday 00:00 until the same London
+// wall-clock time seven days ago). `to` is the last date of each, for figures kept by date.
+export function weekRanges(now) {
+    const today = todayLondon(now);
+    const from = londonWeekStart(today);
+    const lastTo = addDays(today, -7);
+    return {
+        this: { from, to: today, until: new Date(now).toISOString() },
+        last: { from: addDays(from, -7), to: lastTo, until: londonWallClockToIso(lastTo, londonParts(now).time) },
+    };
+}

@@ -127,7 +127,7 @@ describe('when the database itself fails', () => {
     test('only a fixed code comes back, and nothing is logged', async () => {
         const w = await startWorker();
         try {
-            await w.DB.prepare('DROP VIEW v_weekly').run();
+            await w.DB.prepare('DROP VIEW v_lift_latest').run();
             const r = await w.get('/trends');
             assert.equal(r.status, 500);
             assert.equal(await r.text(), '{"error":"internal_error"}');

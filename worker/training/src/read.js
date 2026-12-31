@@ -1,12 +1,10 @@
 // What the Training page reads. Figures come from the database views, not from here.
 
-import { todayLondon, toLocalDate } from './dates.js';
+import { londonWallClockToIso, todayLondon, toLocalDate, weekRanges } from './dates.js';
 import { countHeartRateQueue, countWorkouts, readState } from './db.js';
 import { RequestError } from './errors.js';
 
 const SESSIONS_PER_PAGE = 20;
-const TREND_WEEKS = ['4', '12', '52'];
-const DEFAULT_WEEKS = '12';
 
 // What /status shows about Garmin, in one batch: its state, then counts over small tables.
 export function statusReads(db, today) {
@@ -228,34 +226,69 @@ export async function getSession(env, id) {
     };
 }
 
-// Starts on a Monday, so the first week is complete. Weeks with no sessions are left out.
-export function trends(db, weeks) {
-    const start = "date(?, 'weekday 0', '-6 days', ?)";
-    const range = [toLocalDate(new Date().toISOString()), `-${(weeks - 1) * 7} days`];
+// The weekly view and lift list in one batch. For each week: sessions (everything but walks,
+// a paired workout once) and each lift's comparisons between Monday 00:00 London and the cutoff;
+// health averages by whole date. Then each lift's latest figures (migration 0004).
+export function trends(db, ranges) {
+    const week = ({ from, to, until }) => {
+        const start = londonWallClockToIso(from, '00:00:00');
+        return [
+            db.prepare(`
+                SELECT (SELECT COUNT(*) FROM workouts WHERE start_time >= ?1 AND start_time < ?2)
+                     + (SELECT COUNT(*) FROM v_activity_sessions
+                        WHERE start_time >= ?1 AND start_time < ?2 AND COALESCE(activity_type, '') NOT LIKE '%walking%') AS sessions
+            `).bind(start, until),
+            db.prepare(`
+                SELECT ROUND(AVG(sleep_s)) AS sleep_s, ROUND(AVG(hrv_ms), 1) AS hrv_ms, ROUND(AVG(resting_hr), 1) AS resting_hr,
+                       ROUND(AVG(weight_kg), 2) AS weight_kg, COUNT(weight_kg) AS weigh_ins
+                FROM v_daily_health WHERE date BETWEEN ?1 AND ?2
+            `).bind(from, to),
+            // CROSS JOIN starts from the week's workouts, so only their comparisons are worked out.
+            db.prepare(`
+                SELECT e.template_id, e.title, w.local_date AS date, c.basis, c.first_time, c.same_title, c.prev_date,
+                       c.top_kg, c.prev_top_kg, c.reps_at_top, c.prev_reps_at_top, c.reps_total, c.prev_reps_total
+                FROM workouts w
+                CROSS JOIN v_exercise_compare c ON c.workout_id = w.id
+                JOIN exercises e ON e.workout_id = c.workout_id AND e.position = c.exercise_position
+                WHERE w.start_time >= ?1 AND w.start_time < ?2
+                ORDER BY w.start_time DESC, w.id DESC, c.exercise_position DESC
+            `).bind(start, until),
+        ];
+    };
     return [
+        ...week(ranges.this),
+        ...week(ranges.last),
         db.prepare(`
-            SELECT template_id, title, local_date AS date, e1rm_kg
-            FROM v_exercise_e1rm WHERE local_date >= ${start} ORDER BY start_time
-        `).bind(...range),
-        db.prepare(`
-            SELECT week_start, sessions, duration_s, working_sets, volume_kg
-            FROM v_weekly WHERE week_start >= ${start} ORDER BY week_start
-        `).bind(...range),
+            SELECT template_id, title, type, local_date AS date, weight_kg, reps, duration_s, distance_m, e1rm_kg
+            FROM v_lift_latest ORDER BY local_date DESC, title
+        `),
     ];
 }
 
-export async function getTrends(env, query) {
-    const weeks = query.get('weeks') ?? DEFAULT_WEEKS;
-    if (!TREND_WEEKS.includes(weeks)) throw new RequestError();
-
-    const [points, weekly] = (await env.DB.batch(trends(env.DB, Number(weeks)))).map(r => r.results);
-    const exercises = new Map();
-    for (const { template_id, title, date, e1rm_kg } of points) {
-        const key = template_id ?? title;
-        if (!exercises.has(key)) exercises.set(key, { template_id, title, points: [] });
-        const exercise = exercises.get(key);
-        exercise.title = title; // the most recent name wins
-        exercise.points.push({ date, e1rm_kg });
+// Newest first, so the first row of each lift is its latest in the range.
+function latestPerLift(rows) {
+    const seen = new Set();
+    const out = [];
+    for (const { first_time, same_title, ...row } of rows) {
+        if (seen.has(row.template_id)) continue;
+        seen.add(row.template_id);
+        out.push({ ...row, first_time: first_time === 1, same_title: same_title === 1 });
     }
-    return { exercises: [...exercises.values()], weeks: weekly };
+    return out;
+}
+
+export async function getTrends(env, now = Date.now()) {
+    const ranges = weekRanges(now);
+    const [thisSessions, thisHealth, thisCompare, lastSessions, lastHealth, lastCompare, lifts] =
+        (await env.DB.batch(trends(env.DB, ranges))).map(r => r.results);
+    const week = (range, sessions, health, compare) => ({
+        ...range,
+        sessions: sessions[0].sessions,
+        ...health[0],
+        compare: latestPerLift(compare),
+    });
+    return {
+        week: { this: week(ranges.this, thisSessions, thisHealth, thisCompare), last: week(ranges.last, lastSessions, lastHealth, lastCompare) },
+        lifts,
+    };
 }
