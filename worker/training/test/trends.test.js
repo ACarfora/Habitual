@@ -8,6 +8,7 @@ import { cleanWorkout } from '../src/hevy.js';
 import { saveWorkouts } from '../src/db.js';
 import { toLocalDate, weekRanges } from '../src/dates.js';
 import { getTrends, trends } from '../src/read.js';
+import { fakeFetch, loadPage, plain } from './page-helpers.js';
 
 // Wednesday 30 Dec 2026, 15:00 in London (GMT). This week: Mon 28 Dec 00:00 until now.
 // Last week: Mon 21 Dec 00:00 until Wed 23 Dec 15:00.
@@ -47,7 +48,7 @@ describe('the weekly view and lift list', () => {
     const setType = (id, type) => w.DB.prepare('UPDATE exercise_templates SET type = ? WHERE id = ?').bind(type, id).run();
 
     test('reply shape, over HTTP, with no-store', async () => {
-        await save(lift('a', new Date(Date.now() - 3_600_000).toISOString()));
+        await save(lift('a', new Date(Date.now() - 1000).toISOString())); // just now, so always this week
         const r = await w.get('/trends');
         assert.equal(r.status, 200);
         assert.equal(r.headers.get('Cache-Control'), 'no-store');
@@ -60,6 +61,21 @@ describe('the weekly view and lift list', () => {
         assert.deepEqual(Object.keys(body.week.this.compare[0]).sort(), COMPARE_KEYS);
         assert.equal(typeof body.week.this.compare[0].first_time, 'boolean');
         assert.equal(typeof body.week.this.compare[0].same_title, 'boolean');
+    });
+
+    test('the page accepts the reply as sent, with and without data', async () => {
+        const accepted = body => {
+            const { TrainingData } = loadPage(['js/training-data.js'], { fetch: fakeFetch(() => ({ status: 200, body })) });
+            TrainingData.setToken('k'.repeat(40));
+            return TrainingData.fetchTrends();
+        };
+        const read = async () => (await w.get('/trends')).json();
+        const empty = await read();
+        assert.deepEqual(plain(await accepted(empty)), { ok: true, data: empty });
+        await save(lift('a', new Date(Date.now() - 1000).toISOString())); // just now, so always this week
+        const body = await read();
+        assert.ok(body.week.this.compare.length && body.lifts.length, 'something to check');
+        assert.deepEqual(plain(await accepted(body)), { ok: true, data: body });
     });
 
     test('ignores query parameters', async () => {

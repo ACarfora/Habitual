@@ -89,10 +89,11 @@ const TrainingData = (() => {
     const validList = shape({ sessions: listOf(shape(SESSION_ROW)), next: str });
 
     const SET = shape({ type: str, ...numbers('weight_kg', 'reps', 'distance_m', 'duration_s', 'rpe', 'custom_metric', 'e1rm_kg') });
-    const COMPARE = shape({
+    const COMPARE_FIELDS = {
         basis: v => v === 'weight' || v === 'reps', prev_date: orNull(date), first_time: bool, same_title: bool,
         ...numbers('top_kg', 'prev_top_kg', 'reps_at_top', 'prev_reps_at_top', 'reps_total', 'prev_reps_total'),
-    });
+    };
+    const COMPARE = shape(COMPARE_FIELDS);
     const EXERCISE = shape({
         title: str, template_id: str, type: str, notes: str, superset: num, e1rm_kg: num,
         sets: listOf(SET), compare: orNull(COMPARE),
@@ -129,6 +130,17 @@ const TrainingData = (() => {
         }),
     });
     const validRefresh = shape({ started: bool });
+
+    const WEEK = shape({
+        from: date, to: date, until: time, sessions: finite, weigh_ins: finite,
+        ...numbers('sleep_s', 'hrv_ms', 'resting_hr', 'weight_kg'),
+        compare: listOf(shape({ template_id: str, title: str, date, ...COMPARE_FIELDS })),
+    });
+    const LIFT = shape({
+        template_id: str, title: str, type: str, date,
+        ...numbers('weight_kg', 'reps', 'duration_s', 'distance_m', 'e1rm_kg'),
+    });
+    const validTrends = shape({ week: shape({ this: WEEK, last: WEEK }), lifts: listOf(LIFT) });
 
     // ---- Requests ----
 
@@ -208,6 +220,10 @@ const TrainingData = (() => {
         return request(`/sessions/${encodeURIComponent(sessionId)}`, validDetail);
     }
 
+    function fetchTrends() {
+        return request('/trends', validTrends);
+    }
+
     function refresh() {
         return request('/sync', validRefresh, { method: 'POST', timeout: REFRESH_TIMEOUT_MS });
     }
@@ -217,6 +233,8 @@ const TrainingData = (() => {
     const validCache = c => isObject(c) && c.v === 1 && time(c.saved_at)
         && (c.list === null || validList(c.list))
         && (c.status === null || validStatus(c.status))
+        // Copies saved before the weekly view have no trends.
+        && (c.trends === undefined || (validTrends(c.trends) && time(c.trends_saved_at)))
         && isObject(c.details) && Object.values(c.details).every(validDetail)
         && listOf(key => typeof key === 'string' && Object.prototype.hasOwnProperty.call(c.details, key))(c.order);
 
@@ -232,13 +250,14 @@ const TrainingData = (() => {
     const isQuotaError = e => e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22);
 
     // Writes the copy. When storage is full: drop heart-rate curves, then the oldest details,
-    // then give up, leaving what was there before.
-    function save(cache) {
+    // then give up, leaving what was there before. `stamp` names the saved time to update: trends
+    // keep their own, so saving one part never makes the other look newer than it is.
+    function save(cache, stamp = 'saved_at') {
         // Once the token is gone (Forget, or refused), a reply still arriving must not bring the copy back.
         if (!getToken()) return 'no token';
         const attempt = () => {
             try {
-                cache.saved_at = new Date().toISOString();
+                cache[stamp] = new Date().toISOString();
                 localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
                 return 'saved';
             } catch (e) {
@@ -269,6 +288,12 @@ const TrainingData = (() => {
         save(cache);
     }
 
+    function cacheTrends(trends) {
+        const cache = loadCache() ?? emptyCache();
+        cache.trends = trends;
+        save(cache, 'trends_saved_at');
+    }
+
     function cacheDetail(sessionId, detail) {
         if (!id(sessionId)) return;
         const cache = loadCache() ?? emptyCache();
@@ -286,10 +311,12 @@ const TrainingData = (() => {
         fetchStatus,
         fetchSessions,
         fetchSession,
+        fetchTrends,
         refresh,
         loadCache,
         cacheList,
         cacheStatus,
         cacheDetail,
+        cacheTrends,
     };
 })();

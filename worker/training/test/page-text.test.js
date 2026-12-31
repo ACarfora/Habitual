@@ -345,6 +345,124 @@ test('listRow', () => {
         `Walking${D}32 min`);
 });
 
+// ---- Week tab ----
+
+const WEEK = (over = {}) => ({
+    from: '2026-12-28', to: '2026-12-30', until: '2026-12-30T15:00:00.000Z', sessions: 3, sleep_s: 25500, hrv_ms: 61.3,
+    resting_hr: 51.6, weight_kg: 81.36, weigh_ins: 3, compare: [], ...over,
+});
+const LAST = (over = {}) => WEEK({ from: '2026-12-21', to: '2026-12-23', until: '2026-12-23T15:00:00.000Z', ...over });
+
+test('weekHeading: the range under each column, last week up to the same time', () => {
+    const heading = (name, range) => plain(t.weekHeading(name, range));
+    assert.deepEqual(heading('this', WEEK()), { label: 'This week', range: 'Mon 28 – Wed 30 Dec' });
+    assert.deepEqual(heading('last', LAST()), { label: 'Last week', range: 'Mon 21 – Wed 23 Dec, to 15:00' });
+    assert.equal(heading('this', WEEK({ to: '2026-12-28' })).range, 'Mon 28 Dec', 'a Monday is a single day');
+    assert.equal(heading('last', LAST({ to: '2026-12-21' })).range, 'Mon 21 Dec, to 15:00');
+    assert.equal(heading('this', WEEK({ from: '2026-11-30', to: '2026-12-01' })).range, 'Mon 30 Nov – Tue 1 Dec');
+    assert.equal(heading('this', WEEK({ to: '2027-01-02' })).range, 'Mon 28 Dec – Sat 2 Jan', 'no years, even across New Year');
+});
+
+test("weekHeading uses the reply's London dates and London time, not the device clock", () => {
+    // Sunday 23:30 in London is already Monday in Auckland and still afternoon in Los Angeles.
+    assert.equal(t.weekHeading('last', LAST({ to: '2026-12-27', until: '2026-12-27T23:30:00.000Z' })).range, 'Mon 21 – Sun 27 Dec, to 23:30');
+    // Summer time: 14:00 UTC is 15:00 in London.
+    assert.equal(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-24', until: '2026-06-24T14:00:00.000Z' }).range, 'Mon 22 – Wed 24 Jun, to 15:00');
+    assert.equal(t.weekHeading('last', { from: '2026-06-22', to: '2026-06-22', until: '2026-06-21T23:05:00.000Z' }).range, 'Mon 22 Jun, to 00:05');
+});
+
+test('weekRows: sessions first, then the averages', () => {
+    const rows = week => plain(t.weekRows(week)).map(r => [r.label, sp(r.this), sp(r.last)]);
+    assert.deepEqual(rows({ this: WEEK(), last: LAST({ sessions: 1, sleep_s: 24180, hrv_ms: 58, resting_hr: 53, weight_kg: 82, weigh_ins: 1 }) }), [
+        ['Sessions', '3', '1'],
+        ['Sleep (avg)', '7h 05', '6h 43'],
+        ['HRV (avg)', '61 ms', '58 ms'],
+        ['Resting HR (avg)', '52 bpm', '53 bpm'],
+        ['Weight (avg)', '81.4 kg (3)', '82 kg (1)'],
+    ]);
+});
+
+test('weekRows: nothing recorded shows a dash, but no sessions is a real 0', () => {
+    const empty = { sessions: 0, sleep_s: null, hrv_ms: null, resting_hr: null, weight_kg: null, weigh_ins: 0 };
+    assert.deepEqual(plain(t.weekRows({ this: WEEK(empty), last: LAST(empty) })).map(r => [r.this, r.last]),
+        [['0', '0'], ['–', '–'], ['–', '–'], ['–', '–'], ['–', '–']]);
+});
+
+const SQUAT = 'D04AC939';
+const BENCH = '79D0BB3A';
+const change = (template_id, over = {}) => ({ template_id, title: 'x', date: '2026-12-29', ...cmp({ prev_date: '2026-12-22' }), ...over });
+
+test('liftRows: each main lift against last time, in both weeks, without dates', () => {
+    const main = [{ template_id: SQUAT, title: 'Squat (Barbell)' }, { template_id: BENCH, title: 'Bench Press (Barbell)' }];
+    const rows = (thisWeek, lastWeek) => plain(t.liftRows({ this: WEEK({ compare: thisWeek }), last: LAST({ compare: lastWeek }) }, main));
+    assert.deepEqual(rows([change(SQUAT, { reps_at_top: 16 }), change('OTHER', { top_kg: 999 })], [change(BENCH, { top_kg: 97.5 }), change(SQUAT)]), [
+        { name: 'Squat (Barbell)', this: { text: '+1 rep', spoken: 'up 1 rep on last time' }, last: { text: '= same', spoken: 'same as last time' } },
+        { name: 'Bench Press (Barbell)', this: { text: 'Not done', spoken: 'not done' }, last: { text: '−2.5 kg', spoken: 'down 2.5 kg on last time' } },
+    ]);
+    const [squat] = rows([change(SQUAT, { first_time: true, prev_date: null, prev_top_kg: null })], [change(SQUAT, { prev_top_kg: null })]);
+    assert.deepEqual(squat.this, { text: 'First time', spoken: 'first time' });
+    assert.deepEqual(squat.last, { text: '–', spoken: 'nothing to compare with' }, 'done, so never "Not done"');
+});
+
+// ---- Lifts tab ----
+
+const latest = (over = {}) => ({
+    template_id: SQUAT, title: 'Squat (Barbell)', type: 'weight_reps', date: '2026-12-29', weight_kg: 102.5, reps: 5,
+    duration_s: null, distance_m: null, e1rm_kg: 119.6, ...over,
+});
+const lineOf = (over, now = NOW) => {
+    const line = plain(t.liftLine(latest(over), now));
+    return { ...line, set: sp(line.set), e1rm: sp(line.e1rm) };
+};
+
+test('liftLine: name, heaviest last working set, estimated 1RM and date', () => {
+    assert.deepEqual(lineOf(), { name: 'Squat (Barbell)', set: '102.5 kg × 5', e1rm: 'est. 1RM 119.6 kg', date: 'Tue 29 Dec' });
+    assert.equal(lineOf({ date: '2025-11-05' }).date, 'Wed 5 Nov 2025');
+});
+
+test('liftLine: every kind of exercise', () => {
+    const none = { weight_kg: null, reps: null, duration_s: null, distance_m: null, e1rm_kg: null };
+    const cases = [
+        [{ weight_kg: 101.25 }, '101.25 kg × 5'],
+        [{ type: null, weight_kg: 60 }, '60 kg × 5'],
+        [{ ...none, type: 'bodyweight_reps', weight_kg: 10, reps: 8 }, '+10 kg × 8'],
+        [{ ...none, type: 'bodyweight_reps', weight_kg: 0, reps: 8 }, '× 8'],
+        [{ ...none, type: 'bodyweight_reps', reps: 8 }, '× 8'],
+        [{ ...none, type: 'bodyweight_assisted_reps', weight_kg: 20, reps: 8 }, '−20 kg × 8'],
+        [{ ...none, type: 'reps_only', reps: 12 }, '× 12'],
+        [{ ...none, type: 'duration', duration_s: 90 }, '1:30'],
+        [{ ...none, type: 'distance_duration', distance_m: 400, duration_s: 90 }, '400 m, 1:30'],
+        [{ ...none, type: 'distance_duration', distance_m: 400 }, '400 m'],
+        [{ ...none, type: 'weight_distance', weight_kg: 24, distance_m: 40 }, '24 kg, 40 m'],
+        [{ ...none }, 'no working sets'],
+    ];
+    for (const [over, set] of cases) assert.equal(lineOf(over).set, set, JSON.stringify(over));
+    assert.equal(lineOf(none).e1rm, '');
+    assert.equal(lineOf(none).date, 'Tue 29 Dec', 'a warm-up-only workout still shows when it was');
+});
+
+test('pickLifts: the five main lifts in order, then the rest as sent', () => {
+    const row = latest({ template_id: '55E6546F', title: 'Bent Over Row (Barbell)' });
+    const incline = latest({ template_id: '50DFDFAB', title: 'Incline Bench Press (Barbell)' });
+    const custom = latest({ template_id: null }); // a custom exercise named like a main lift
+    const { main, other } = plain(t.pickLifts([incline, row, custom, latest()]));
+    assert.deepEqual(main.map(l => [l.template_id, l.title, Boolean(l.missing)]), [
+        [SQUAT, 'Squat (Barbell)', false],
+        [BENCH, 'Bench Press (Barbell)', true],
+        ['C6272009', 'Deadlift (Barbell)', true],
+        ['55E6546F', 'Bent Over Row (Barbell)', false],
+        ['7B8D84E8', 'Overhead Press (Barbell)', true],
+    ]);
+    assert.deepEqual(other, plain([incline, custom]));
+    // Hevy's current name wins over the built-in one.
+    assert.equal(t.pickLifts([latest({ title: 'Back Squat' })]).main[0].title, 'Back Squat');
+});
+
+test('a main lift never done is listed as not done yet', () => {
+    const [missing] = t.pickLifts([]).main;
+    assert.deepEqual(plain(t.liftLine(missing, NOW)), { name: 'Squat (Barbell)', set: 'Not done yet', e1rm: '', date: '' });
+});
+
 test('new page files never use innerHTML or insertAdjacentHTML or document.write', () => {
     const files = ['js/training.js', 'js/training-data.js'];
     for (const file of files) {

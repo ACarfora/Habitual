@@ -45,6 +45,20 @@ const STATUS = {
         history_error: null, activities: 272, sessions_paired: 147, days_pending: 538, days_skipped: 0, hr_pending: 3, pairing_error: null },
 };
 
+const WEEK = (over = {}) => ({
+    from: '2026-12-28', to: '2026-12-30', until: '2026-12-30T15:00:00.000Z', sessions: 3, sleep_s: 25500, hrv_ms: 61.3,
+    resting_hr: 51.6, weight_kg: null, weigh_ins: 0,
+    compare: [{ template_id: 'D04AC939', title: 'Squat (Barbell)', date: '2026-12-29', ...DETAIL.exercises[0].compare }], ...over,
+});
+const LIFT = {
+    template_id: 'D04AC939', title: 'Squat (Barbell)', type: 'weight_reps', date: '2026-12-29', weight_kg: 102.5, reps: 5,
+    duration_s: null, distance_m: null, e1rm_kg: 119.6,
+};
+const TRENDS = {
+    week: { this: WEEK(), last: WEEK({ from: '2026-12-21', to: '2026-12-23', until: '2026-12-23T15:00:00.000Z', compare: [] }) },
+    lifts: [LIFT, { ...LIFT, template_id: null, title: 'My own lift', type: null, weight_kg: null, reps: null, e1rm_kg: null }],
+};
+
 function page({ token = TOKEN, handler, storage, online = true } = {}) {
     const localStorage = storage ?? fakeStorage();
     if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -70,7 +84,7 @@ test('setToken trims and enforces 32 to 512 characters', () => {
 
 test('no token means no request', async () => {
     const { TrainingData, fetch } = page({ token: null });
-    for (const call of [() => TrainingData.fetchStatus(), () => TrainingData.fetchSessions(), () => TrainingData.fetchSession('h-a'), () => TrainingData.refresh()]) {
+    for (const call of [() => TrainingData.fetchStatus(), () => TrainingData.fetchSessions(), () => TrainingData.fetchSession('h-a'), () => TrainingData.fetchTrends(), () => TrainingData.refresh()]) {
         assert.deepEqual(plain(await call()), { ok: false, reason: 'no_token' });
     }
     assert.equal(fetch.requests.length, 0);
@@ -312,6 +326,69 @@ test('saved copy survives a full storage', () => {
     assert.equal(storage.getItem(TOKEN_KEY), TOKEN, 'the token is never dropped for space');
 });
 
+test('fetchTrends asks for the weekly view and checks the reply', async () => {
+    const good = page({ handler: ok(TRENDS) });
+    assert.deepEqual(plain(await good.TrainingData.fetchTrends()), { ok: true, data: TRENDS });
+    assert.deepEqual(good.fetch.requests.map(r => [r.options.method, r.url]), [['GET', `${WORKER}/trends`]]);
+    assert.equal((await page({ handler: ok({ ...TRENDS, lifts: [] }) }).TrainingData.fetchTrends()).ok, true, 'no lifts yet');
+
+    const thisWeek = over => ({ ...TRENDS, week: { ...TRENDS.week, this: WEEK(over) } });
+    const without = key => {
+        const week = WEEK();
+        delete week[key];
+        return { ...TRENDS, week: { ...TRENDS.week, this: week } };
+    };
+    const bad = [
+        thisWeek({ from: '28/12/2026' }), thisWeek({ to: null }), thisWeek({ until: '15:00' }), thisWeek({ sessions: null }),
+        thisWeek({ sleep_s: '25500' }), thisWeek({ weigh_ins: null }), without('hrv_ms'), without('compare'),
+        thisWeek({ compare: [{ ...TRENDS.week.this.compare[0], first_time: 1 }] }),
+        thisWeek({ compare: [{ ...TRENDS.week.this.compare[0], template_id: 5 }] }),
+        { ...TRENDS, week: { this: WEEK() } }, { week: TRENDS.week }, { lifts: TRENDS.lifts },
+        { ...TRENDS, lifts: [{ ...LIFT, date: 'Tuesday' }] }, { ...TRENDS, lifts: [{ ...LIFT, weight_kg: '102.5' }] },
+        { ...TRENDS, lifts: [{ ...LIFT, title: {} }] }, null, [],
+    ];
+    for (const body of bad) {
+        assert.deepEqual(plain(await page({ handler: ok(body) }).TrainingData.fetchTrends()), { ok: false, reason: 'bad_reply' }, JSON.stringify(body)?.slice(0, 200));
+    }
+});
+
+test('trends keep their own saved time', () => {
+    const { TrainingData, localStorage } = page();
+    const OLD = '2026-12-01T08:00:00.000Z';
+    const age = over => localStorage.setItem(CACHE_KEY, JSON.stringify({ ...JSON.parse(localStorage.getItem(CACHE_KEY)), ...over }));
+    const recent = iso => Math.abs(Date.parse(iso) - Date.now()) < 5000;
+    TrainingData.cacheList(LIST);
+    age({ saved_at: OLD });
+    TrainingData.cacheTrends(TRENDS);
+    let cache = plain(TrainingData.loadCache());
+    assert.deepEqual(cache.trends, TRENDS);
+    assert.ok(recent(cache.trends_saved_at));
+    assert.equal(cache.saved_at, OLD, 'saving trends does not make old sessions look new');
+
+    age({ trends_saved_at: OLD });
+    for (const saveOther of [() => TrainingData.cacheList(LIST), () => TrainingData.cacheStatus(STATUS), () => TrainingData.cacheDetail('h-abc-1', DETAIL)]) {
+        age({ saved_at: OLD });
+        saveOther();
+        cache = plain(TrainingData.loadCache());
+        assert.equal(cache.trends_saved_at, OLD, 'saving sessions does not make old trends look new');
+        assert.ok(recent(cache.saved_at));
+        assert.deepEqual(cache.trends, TRENDS);
+    }
+});
+
+test('a saved copy from before trends still loads, and damaged trends do not', () => {
+    const old = { v: 1, saved_at: '2026-12-30T00:00:00.000Z', list: LIST, status: STATUS, details: {}, order: [] };
+    const load = copy => {
+        const storage = fakeStorage();
+        storage.setItem(CACHE_KEY, JSON.stringify(copy));
+        return page({ storage }).TrainingData.loadCache();
+    };
+    assert.deepEqual(plain(load(old)), old);
+    assert.ok(load({ ...old, trends: TRENDS, trends_saved_at: old.saved_at }));
+    assert.equal(load({ ...old, trends: { lifts: [] }, trends_saved_at: old.saved_at }), null);
+    assert.equal(load({ ...old, trends: TRENDS }), null, 'trends without their date');
+});
+
 test('unreadable saved copy is ignored', () => {
     for (const raw of ['{not json', JSON.stringify({ v: 2, saved_at: '2026-12-30T00:00:00.000Z', list: null, status: null, details: {}, order: [] }),
         JSON.stringify({ v: 1, saved_at: '2026-12-30T00:00:00.000Z', list: null, status: null, details: 5, order: [] }),
@@ -369,5 +446,6 @@ test('nothing is saved once the token is gone', () => {
     TrainingData.cacheList(LIST);
     TrainingData.cacheStatus(STATUS);
     TrainingData.cacheDetail('h-abc-1', DETAIL);
+    TrainingData.cacheTrends(TRENDS);
     assert.equal(localStorage.getItem(CACHE_KEY), null);
 });

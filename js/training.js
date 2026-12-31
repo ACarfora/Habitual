@@ -10,6 +10,15 @@ const Training = (() => {
     const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
     const LOCAL_DATE = /^(\d{4})-(\d\d)-(\d\d)$/;
+    // The five main lifts, in the order shown, by Hevy's exercise id. The title is only used until
+    // the lift has been done; after that Hevy's own name is shown.
+    const MAIN_LIFTS = [
+        { template_id: 'D04AC939', title: 'Squat (Barbell)' },
+        { template_id: '79D0BB3A', title: 'Bench Press (Barbell)' },
+        { template_id: 'C6272009', title: 'Deadlift (Barbell)' },
+        { template_id: '55E6546F', title: 'Bent Over Row (Barbell)' },
+        { template_id: '7B8D84E8', title: 'Overhead Press (Barbell)' },
+    ];
 
     // ---- Small formats ----
 
@@ -130,18 +139,18 @@ const Training = (() => {
 
     const reps = n => `${n} ${n === 1 ? 'rep' : 'reps'}`;
 
-    // Visible text is short ('+2.5 kg (23 Dec)'); `spoken` is the full sentence for screen readers.
-    function compare(c, now = Date.now()) {
-        if (!c) return null;
+    // Visible text is short ('+2.5 kg'); `spoken` is the full sentence for screen readers. Null
+    // when there is nothing to compare.
+    function change(c) {
         if (c.first_time) return { text: 'First time', spoken: 'first time' };
         let result;
         let repsNow;
         let repsBefore;
         if (c.basis === 'weight') {
             if (c.top_kg == null || c.prev_top_kg == null) return null;
-            const change = Math.round((c.top_kg - c.prev_top_kg) * 100) / 100;
-            if (change > 0) result = { text: `+${plainNumber(change)} kg`, spoken: `up ${plainNumber(change)} kg on last time` };
-            if (change < 0) result = { text: `${MINUS}${plainNumber(-change)} kg`, spoken: `down ${plainNumber(-change)} kg on last time` };
+            const more = Math.round((c.top_kg - c.prev_top_kg) * 100) / 100;
+            if (more > 0) result = { text: `+${plainNumber(more)} kg`, spoken: `up ${plainNumber(more)} kg on last time` };
+            if (more < 0) result = { text: `${MINUS}${plainNumber(-more)} kg`, spoken: `down ${plainNumber(-more)} kg on last time` };
             repsNow = c.reps_at_top;
             repsBefore = c.prev_reps_at_top;
         } else {
@@ -155,11 +164,17 @@ const Training = (() => {
             else if (more < 0) result = { text: `${MINUS}${reps(-more)}`, spoken: `${reps(-more)} short of last time` };
             else result = { text: '= same', spoken: 'same as last time' };
         }
-        if (c.prev_date) {
-            result.text += ` (${shortDate(c.prev_date, now)})`;
-            result.spoken += `, ${spokenDate(c.prev_date, now)}`;
-        }
         return result;
+    }
+
+    // The same with the day it is compared with: '+2.5 kg (23 Dec)'.
+    function compare(c, now = Date.now()) {
+        const result = c ? change(c) : null;
+        if (!result || c.first_time || !c.prev_date) return result;
+        return {
+            text: `${result.text} (${shortDate(c.prev_date, now)})`,
+            spoken: `${result.spoken}, ${spokenDate(c.prev_date, now)}`,
+        };
     }
 
     // ---- Decisions ----
@@ -302,10 +317,95 @@ const Training = (() => {
         return { date: dateLabel(session.start_time, now), summary: [sessionTitle(session), ...figures].join(SEP) };
     }
 
+    // ---- Week tab ----
+
+    const DASH = '–';
+    const londonTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+
+    // 'Mon 28 – Wed 30 Dec', 'Mon 30 Nov – Tue 1 Dec', or one day on a Monday. No years: the
+    // ranges are always this week and last.
+    function dayRange(from, to) {
+        const day = (value, withMonth) => {
+            const p = dateParts(value);
+            return `${DAYS[p.weekday].slice(0, 3)} ${p.day}${withMonth ? ` ${MONTHS[p.month].slice(0, 3)}` : ''}`;
+        };
+        if (from === to) return day(to, true);
+        return `${day(from, dateParts(from).month !== dateParts(to).month)} – ${day(to, true)}`;
+    }
+
+    // Weeks and the cutoff are London's, straight from the reply, whatever the device's clock says.
+    function weekHeading(which, range) {
+        const days = dayRange(range.from, range.to);
+        return which === 'this'
+            ? { label: 'This week', range: days }
+            : { label: 'Last week', range: `${days}, to ${londonTime.format(new Date(range.until))}` };
+    }
+
+    // Averages are whole numbers, as on the Session tab. The number of weigh-ins follows the weight.
+    function weekRows(week) {
+        const row = (label, value) => ({ label, this: together(value(week.this)), last: together(value(week.last)) });
+        const average = (key, format) => w => (w[key] == null ? DASH : format(w[key], w));
+        return [
+            row('Sessions', w => String(w.sessions)),
+            row('Sleep (avg)', average('sleep_s', duration)),
+            row('HRV (avg)', average('hrv_ms', n => `${Math.round(n)} ms`)),
+            row('Resting HR (avg)', average('resting_hr', n => `${Math.round(n)} bpm`)),
+            row('Weight (avg)', average('weight_kg', (n, w) => `${kg(n)} (${w.weigh_ins})`)),
+        ];
+    }
+
+    // How each main lift went against the time before, in its latest session of each week.
+    function liftRows(week, mainLifts) {
+        const cell = (range, lift) => {
+            const c = range.compare.find(row => row.template_id === lift.template_id);
+            if (!c) return { text: 'Not done', spoken: 'not done' };
+            return change(c) ?? { text: DASH, spoken: 'nothing to compare with' };
+        };
+        return mainLifts.map(lift => ({ name: lift.title, this: cell(week.this, lift), last: cell(week.last, lift) }));
+    }
+
+    // ---- Lifts tab ----
+
+    // Matched by Hevy's id only, so a custom exercise with the same name stays among the others.
+    function pickLifts(lifts, mainLifts = MAIN_LIFTS) {
+        const isMain = lift => mainLifts.some(m => m.template_id === lift.template_id);
+        return {
+            main: mainLifts.map(m => lifts.find(lift => lift.template_id === m.template_id) ?? { ...m, missing: true }),
+            other: lifts.filter(lift => !isMain(lift)),
+        };
+    }
+
+    // The heaviest last working set in full: '102.5 kg × 5', '+10 kg × 8', '× 12', '400 m, 1:30'.
+    function heaviestSet(lift) {
+        const sign = { bodyweight_reps: '+', bodyweight_assisted_reps: MINUS }[lift.type] ?? '';
+        const bodyweight = sign !== '';
+        const load = lift.weight_kg == null || (bodyweight && lift.weight_kg === 0)
+            ? null : `${sign}${plainNumber(bodyweight ? Math.abs(lift.weight_kg) : lift.weight_kg)} kg`;
+        if (lift.reps != null) return [load, `× ${lift.reps}`].filter(Boolean).join(' ');
+        const parts = [
+            load,
+            lift.distance_m != null ? distance(lift.distance_m) : null,
+            lift.duration_s != null ? clock(lift.duration_s) : null,
+        ].filter(Boolean);
+        return parts.join(', ') || 'no working sets';
+    }
+
+    function liftLine(lift, now = Date.now()) {
+        const name = lift.title || 'Exercise';
+        if (lift.missing) return { name, set: 'Not done yet', e1rm: '', date: '' };
+        return {
+            name,
+            set: together(heaviestSet(lift)),
+            e1rm: lift.e1rm_kg != null ? together(`est. 1RM ${kg(lift.e1rm_kg)}`) : '',
+            date: dateLabel(lift.date, now),
+        };
+    }
+
     const text = {
         compare, set, setLines, setCount, kg, duration, activityName, dateLabel, timeLabel,
         bodyState, needsRefresh, statusLines, historyLine, footer,
         zones, code, trainingEffect, sleep, hrv, goingInHeading, sessionTitle, sessionWhen, volumeLine, pace, listRow,
+        weekHeading, weekRows, liftRows, pickLifts, liftLine,
     };
 
     // ---- The view ----
